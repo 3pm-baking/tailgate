@@ -158,7 +158,7 @@ class TestWebhook:
         created = client.post("/api/v1/orders", json=ORDER_BODY).json()
         order_ref = created["order_ref"]
         body = make_square_webhook_body(order_ref)
-        url = "http://testserver/webhooks/square"
+        url = "https://preorder.example.com/webhooks/square"
         sig = square_signature(body, "test-signature-key", url)
         response = client.post(
             "/webhooks/square",
@@ -187,7 +187,7 @@ class TestWebhook:
         created = client.post("/api/v1/orders", json=ORDER_BODY).json()
         order_ref = created["order_ref"]
         body = make_square_webhook_body(order_ref)
-        url = "http://testserver/webhooks/square"
+        url = "https://preorder.example.com/webhooks/square"
         sig = square_signature(body, "test-signature-key", url)
         headers = {"x-square-hmacsha256-signature": sig}
         client.post("/webhooks/square", content=body, headers=headers)
@@ -244,7 +244,7 @@ class TestAdminConsole:
         created = client.post("/api/v1/orders", json=ORDER_BODY).json()
         order_ref = created["order_ref"]
         body = make_square_webhook_body(order_ref)
-        url = "http://testserver/webhooks/square"
+        url = "https://preorder.example.com/webhooks/square"
         client.post(
             "/webhooks/square",
             content=body,
