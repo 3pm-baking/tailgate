@@ -83,6 +83,30 @@ class NewsletterConfig(BaseModel):
     default_checked: bool = False
 
 
+class NotifierConfig(BaseModel):
+    """Outbound email for customer self-service (order-link recovery).
+
+    ``backend`` selects the transport: ``none`` (disabled), ``smtp``
+    (production), or ``file`` (dev/demo — writes emails to ``outbox_dir``).
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    enabled: bool = False
+    backend: str = "none"  # "none" | "smtp" | "file"
+    host: str | None = None
+    port: int = 587
+    username: str | None = None
+    password: str | None = None
+    from_addr: str | None = None
+    reply_to: str | None = None
+    outbox_dir: str = "/tmp/tailgate-outbox"
+    # recovery links expire after this many hours
+    recovery_token_hours: int = 24
+    # lookup abuse ceiling: emails per contact per hour
+    lookup_emails_per_contact_per_hour: int = 3
+
+
 class AdminConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -114,6 +138,7 @@ class TailgateConfig(BaseModel):
     rails: RailsConfig = RailsConfig()
     cancellation: CancellationConfig = CancellationConfig()
     newsletter: NewsletterConfig = NewsletterConfig()
+    notifier: NotifierConfig = NotifierConfig()
 
 
 class ConfigError(ValueError):

@@ -57,6 +57,18 @@ class TestCreatePayment:
         k2 = json_loads(square_transport.calls[1].content)["idempotency_key"]
         assert k1 == k2  # same order -> same idempotency key
 
+    async def test_note_attached_to_line_items(self, square_rail, square_transport) -> None:
+        order = make_order()
+        note = "Pickup: West Asheville Tailgate Market, Tue Sep 29 15:30–18:30"
+        await square_rail.create_payment(order, note=note)
+        items = json_loads(square_transport.calls[0].content)["order"]["line_items"]
+        assert all(item["note"] == note for item in items)
+
+    async def test_no_note_omits_field(self, square_rail, square_transport) -> None:
+        await square_rail.create_payment(make_order())
+        items = json_loads(square_transport.calls[0].content)["order"]["line_items"]
+        assert all("note" not in item for item in items)
+
     async def test_api_error_raises_rail_error(self, config) -> None:
         def failing_handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(400, json={"errors": [{"detail": "bad request"}]})

@@ -2,6 +2,12 @@
 realistic data so the widget can be viewed in a browser.
 
     uv run python tests/integration/demo.py [--port 8901] [--site-port 8902]
+
+Square sandbox flow: checkout redirects to Square's sandbox page; complete
+the test payment there, then deliver the webhook locally (Square cannot
+reach localhost):
+
+    uv run python tests/integration/complete_payment.py <order_ref>
 """
 
 from __future__ import annotations
@@ -11,6 +17,7 @@ import functools
 import threading
 import time
 from datetime import UTC, datetime, timedelta
+from datetime import time as dt_time
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -58,6 +65,17 @@ def main() -> None:
             },
         },
         "rails": {"square": {"enabled": False}, "cash": {"enabled": True}},
+        # file backend: recovery emails land in /tmp/tailgate-outbox/ so the
+        # find-my-order flow is verifiable locally without an SMTP server
+        "notifier": {
+            "enabled": True,
+            "backend": "file",
+            "outbox_dir": "/tmp/tailgate-outbox",
+            "from_addr": "demo@tailgate.local",
+            "reply_to": "mary@example.com",
+            # demo: repeated testing from one IP; production default is 3
+            "lookup_emails_per_contact_per_hour": 60,
+        },
     }
     cfg = load_config(data=data)
 
@@ -96,38 +114,56 @@ def main() -> None:
     storage.migrate()
 
     now = datetime.now(UTC)
-    # Saturday market: open, partially sold cheesecake
-    saturday = build_drop(
-        "2026-09-26",
-        label="Black Mountain Tailgate Market",
-        cutoff=now + timedelta(days=2),
-        caps={"german-cheesecake": 6, "apple-strudel": 12, "russian-pull-cake": 8},
-        delivery=True,
-    )
-    # Tuesday market: closed (cutoff passed)
-    tuesday = build_drop(
-        "2026-09-22",
-        label="West Asheville Tailgate Market",
-        cutoff=now - timedelta(hours=1),
-        caps={"german-cheesecake": 6, "apple-strudel": 12, "russian-pull-cake": 8},
-    )
-    # Next Saturday: plenty of notice
-    next_saturday = build_drop(
-        "2026-10-03",
-        label="Black Mountain Tailgate Market",
-        cutoff=now + timedelta(days=9),
-        caps={"german-cheesecake": 6, "apple-strudel": 12, "russian-pull-cake": 8},
-    )
-    for drop in (saturday, tuesday, next_saturday):
+    today = datetime.now().astimezone().date()
+    # Real market cadence: West Asheville Tuesdays 3:30–6:30 PM (weekly),
+    # Black Mountain Saturdays 9:00 AM–12:00 PM. Cutoff = pickup − 48h
+    # (the lead-time floor), so "order by" lands on a meaningful clock time.
+    next_tuesday = _next_weekday(today, 1)
+    next_saturday = _next_weekday(today, 5)
+    # Skip a Saturday whose 48h cutoff already passed so the demo always
+    # shows an open Black Mountain card
+    while _local_at(next_saturday, 9, 0) - timedelta(hours=48) <= now:
+        next_saturday += timedelta(days=7)
+    tuesday_after = next_tuesday + timedelta(days=7)
+    past_tuesday = next_tuesday - timedelta(days=7)
+
+    def west_drop(day, *, cutoff=None):
+        pickup = _local_at(day, 15, 30)
+        return build_drop(
+            day.isoformat(),
+            cutoff=cutoff or (pickup - timedelta(hours=48)),
+            pickup_at=pickup,
+            points=(WEST_ASHVILLE_POINT,),
+            caps={"german-cheesecake": 6, "apple-strudel": 12, "russian-pull-cake": 8},
+        )
+
+    def black_mountain_drop(day, *, cutoff=None):
+        pickup = _local_at(day, 9, 0)
+        return build_drop(
+            day.isoformat(),
+            cutoff=cutoff or (pickup - timedelta(hours=48)),
+            pickup_at=pickup,
+            points=(BLACK_MOUNTAIN_POINT,),
+            caps={"german-cheesecake": 6, "apple-strudel": 12, "russian-pull-cake": 8},
+            delivery=True,
+        )
+
+    # Upcoming markets: open
+    west_open = west_drop(next_tuesday)
+    saturday_open = black_mountain_drop(next_saturday)
+    west_next = west_drop(tuesday_after)
+    # Past Tuesday: closed (cutoff passed)
+    west_closed = west_drop(past_tuesday, cutoff=now - timedelta(hours=1))
+    for drop in (west_open, saturday_open, west_next, west_closed):
         storage.upsert_drop(drop)
 
-    # simulate some sales on Saturday: 4 cheesecake slices claimed
+    # simulate some sales on the Saturday market: 4 cheesecake slices claimed
     from tailgate.models import Order, OrderLine, OrderStatus
 
     for i in range(2):
         order = Order(
             id=f"demo{i}",
-            drop_id="2026-09-26",
+            drop_id=saturday_open.id,
             fulfillment_type="pickup",
             pickup_point_slug="black-mountain",
             lines=(
@@ -205,6 +241,35 @@ def main() -> None:
 # slice, matching observed direct-sale practice ($7 slice → $63 cake).
 DEMO_PRODUCTS: dict[str, dict] = {}
 
+# Real market times (data/markets/registry.yaml):
+#   West Asheville Tailgate — Tuesdays 3:30–6:30 PM, weekly
+#   Black Mountain Tailgate — Saturdays 9:00 AM–12:00 PM, biweekly
+WEST_ASHVILLE_POINT = PickupPoint(
+    slug="west-asheville",
+    label="West Asheville Tailgate Market",
+    window_start="15:30",
+    window_end="18:30",
+)
+BLACK_MOUNTAIN_POINT = PickupPoint(
+    slug="black-mountain",
+    label="Black Mountain Tailgate Market",
+    window_start="09:00",
+    window_end="12:00",
+)
+
+
+def _next_weekday(after, weekday: int):
+    """Next occurrence of weekday (0=Mon..6=Sun) strictly after `after`."""
+    days_ahead = (weekday - after.weekday()) % 7
+    if days_ahead == 0:
+        days_ahead = 7
+    return after + timedelta(days=days_ahead)
+
+
+def _local_at(day, hour: int, minute: int) -> datetime:
+    """Naive wall-clock on `day` interpreted in the machine's local zone."""
+    return datetime.combine(day, dt_time(hour, minute)).astimezone()
+
 
 def _load_demo_catalog() -> None:
     """Load real products from the site sync YAMLs + recipe sale units."""
@@ -242,7 +307,7 @@ def _load_demo_catalog() -> None:
 _load_demo_catalog()
 
 
-def build_drop(drop_id, *, label, cutoff, caps, caps_default=6, delivery=False):
+def build_drop(drop_id, *, cutoff, pickup_at, points, caps, caps_default=6, delivery=False):
     items = []
     for slug, product in DEMO_PRODUCTS.items():
         unit_name = product["unit"]
@@ -266,18 +331,12 @@ def build_drop(drop_id, *, label, cutoff, caps, caps_default=6, delivery=False):
                 )
             )
         items.append(Item(slug=slug, name=product["name"], units=tuple(units)))
-    # pickup happens on the drop's date at market-open (9am), so the lead-time
-    # floor can be enforced against a real fulfillment moment
-    pickup_at = cutoff + timedelta(days=2)  # cutoff is ~2 days before market
     options = [
         FulfillmentOption(
             type=FulfillmentType.PICKUP,
             cutoff=cutoff,
             pickup_at=pickup_at,
-            pickup_points=(
-                PickupPoint(slug="west-asheville", label="West Asheville Tailgate Market"),
-                PickupPoint(slug="black-mountain", label="Black Mountain Tailgate Market"),
-            ),
+            pickup_points=points,
         )
     ]
     if delivery:

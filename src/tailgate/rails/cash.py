@@ -16,7 +16,7 @@ class CashRail(Rail):
     slug = "cash"
 
     async def create_payment(
-        self, order: Order, *, redirect_url: str | None = None
+        self, order: Order, *, redirect_url: str | None = None, note: str | None = None
     ) -> PaymentInstructions:
         return PaymentInstructions(
             rail=self.slug,

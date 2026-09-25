@@ -50,12 +50,15 @@ class TailgateService:
         storage,
         rails: dict[str, Rail],
         newsletter=None,
+        notifier=None,
     ) -> None:
         self.config = config
         self.storage = storage
         self.rails = rails
         self.newsletter = newsletter  # optional NewsletterClient
+        self.notifier = notifier  # optional EmailNotifier
         self._token_signer = None  # lazily built (itsdangerous) from admin.session_secret
+        self._recovery_signer_cache = None
 
     # -- tokens (magic links) ---------------------------------------------
     def _signer(self):
@@ -76,6 +79,66 @@ class TailgateService:
         except Exception:
             return None
 
+    def _recovery_signer(self):
+        if self._recovery_signer_cache is None:
+            from itsdangerous import URLSafeTimedSerializer
+
+            secret = self.config.server.admin.session_secret or secrets.token_hex(32)
+            self._recovery_signer_cache = URLSafeTimedSerializer(
+                secret, salt="tailgate-order-recovery"
+            )
+        return self._recovery_signer_cache
+
+    def recovery_token(self, order_id: str) -> str:
+        """Short-lived magic-link token (expires after recovery_token_hours)."""
+        return self._recovery_signer().dumps({"o": order_id})
+
+    def verify_recovery_token(self, token: str) -> str | None:
+        try:
+            data = self._recovery_signer().loads(
+                token, max_age=self.config.notifier.recovery_token_hours * 3600
+            )
+            return data.get("o")
+        except Exception:
+            return None
+
+    def resolve_status_token(self, token: str) -> str | None:
+        """Accept either a permanent status token or a fresh recovery token."""
+        return self.verify_status_token(token) or self.verify_recovery_token(token)
+
+    # -- order-link recovery ------------------------------------------------
+    async def lookup_orders(self, contact: str) -> int:
+        """Email magic links for a contact's active orders.
+
+        Returns the number of orders found (never surfaced to the client —
+        the API responds uniformly to avoid email enumeration). Sends one
+        email per order so each carries its own link.
+        """
+        if not self.notifier or not self.notifier.config.enabled:
+            return 0
+        contact_key = contact.strip().lower()
+        if "@" not in contact_key:
+            return 0
+        active = [
+            o
+            for o in self.storage.list_orders()
+            if o.customer_contact.strip().lower() == contact_key
+            and o.status in (OrderStatus.PENDING, OrderStatus.PAID)
+        ]
+        origin = self.config.server.site_origin
+        for order in active:
+            token = self.recovery_token(order.id)
+            link = f"{origin}/order-status/?ref={order.id}&token={token}"
+            body = (
+                "Here are your pre-order links. Each link opens your order "
+                "status page, where you can view details or cancel before "
+                f"the deadline.\n\nOrder {order.id}: {link}\n\n"
+                "This link expires. Request a fresh one any time from the "
+                "find-my-order page."
+            )
+            await self.notifier.send(order.customer_contact, "Your pre-order links", body)
+        return len(active)
+
     # -- availability ------------------------------------------------------
     def availability(self, now: datetime | None = None) -> dict:
         """Public availability snapshot: open drops, items, remaining counts."""
@@ -92,11 +155,18 @@ class TailgateService:
                     {
                         "type": option.type.value,
                         "cutoff": option.cutoff.isoformat(),
+                        "pickup_at": (option.pickup_at.isoformat() if option.pickup_at else None),
                         "status": "open" if decision.open else "closed",
                         "next_open_drop_id": decision.next_open_drop_id
                         or (nxt.id if nxt and nxt.id != drop.id else None),
                         "pickup_points": [
-                            {"slug": p.slug, "label": p.label} for p in option.pickup_points
+                            {
+                                "slug": p.slug,
+                                "label": p.label,
+                                "window_start": p.window_start,
+                                "window_end": p.window_end,
+                            }
+                            for p in option.pickup_points
                         ],
                         "delivery": {
                             "zones": list(option.delivery.zones),
@@ -252,7 +322,9 @@ class TailgateService:
                 f"{self.config.server.site_origin}/order-status/?ref={order.id}&token={token}"
             )
         try:
-            payment = await rail.create_payment(order, redirect_url=redirect_url)
+            payment = await rail.create_payment(
+                order, redirect_url=redirect_url, note=self._fulfillment_note(drop, option, order)
+            )
         except RailError:
             self.storage.update_order_status(order.id, OrderStatus.EXPIRED, at=now)
             raise
@@ -315,6 +387,28 @@ class TailgateService:
             if z == zone:
                 return cents
         return option.delivery.default_fee_cents
+
+    def _fulfillment_note(self, drop: Drop, option, order: Order) -> str:
+        """Fulfillment summary attached to payment line items so the provider's
+        receipt email carries where/when plus the self-service manage link."""
+        parts = []
+        if option.type is FulfillmentType.PICKUP and order.pickup_point_slug:
+            point = next(
+                (p for p in option.pickup_points if p.slug == order.pickup_point_slug), None
+            )
+            if point is not None:
+                when = ""
+                if option.pickup_at is not None:
+                    when = f", {option.pickup_at.strftime('%a %b %-d')}"
+                    if point.window_start and point.window_end:
+                        when += f" {point.window_start}–{point.window_end}"
+                parts.append(f"Pickup: {point.label}{when}")
+        if self.config.server.site_origin:
+            parts.append(
+                f"Manage or cancel: {self.config.server.site_origin}"
+                f"/order-status/?ref={order.id}&token={self.status_token(order.id)}"
+            )
+        return " ".join(parts)
 
     def _rail_or_error(self, rail_slug: str | None, ftype: FulfillmentType) -> Rail:
         if rail_slug is None:
@@ -388,7 +482,7 @@ class TailgateService:
         if order is None:
             raise OrderError("unknown_order", "Order not found.")
         if not owner:
-            if not token or self.verify_status_token(token) != order_id:
+            if not token or self.resolve_status_token(token) != order_id:
                 raise OrderError("bad_token", "Invalid cancellation link.")
             if not self.config.cancellation.self_service:
                 raise OrderError("canceled_disabled", "Self-service cancellation is off.")

@@ -47,20 +47,23 @@ class SquareRail(Rail):
         self._client = client
 
     async def create_payment(
-        self, order: Order, *, redirect_url: str | None = None
+        self, order: Order, *, redirect_url: str | None = None, note: str | None = None
     ) -> PaymentInstructions:
         """Create a Square-hosted checkout page for ``order``.
 
         Line items mirror the order lines; the delivery fee (if any) is a
         separate line item so item revenue and fee revenue stay distinct.
         ``redirect_url`` sends the customer back to the merchant's status
-        page after payment.
+        page after payment. ``note`` (fulfillment summary) is attached to
+        each line item so Square's receipt email carries where/when plus
+        the self-service manage link.
         """
         line_items = [
             {
                 "name": f"{line.item_slug} ({line.unit_name})",
                 "quantity": str(line.quantity),
                 "base_price_money": {"amount": line.unit_price_cents, "currency": "USD"},
+                **({"note": note} if note else {}),
             }
             for line in order.lines
         ]

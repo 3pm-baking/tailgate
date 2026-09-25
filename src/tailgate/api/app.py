@@ -52,6 +52,14 @@ def _build_newsletter(cfg):
     return NewsletterClient(cfg.newsletter)
 
 
+def _build_notifier(cfg):
+    from ..notifier import EmailNotifier
+
+    if not cfg.notifier.enabled:
+        return None
+    return EmailNotifier(cfg.notifier)
+
+
 class RateLimiter:
     """In-memory sliding-window limiter, per key (IP)."""
 
@@ -86,10 +94,17 @@ def create_app(config_path=None, config=None) -> FastAPI:
     storage = SQLiteStorage(cfg.server.db_path)
     storage.migrate()
     service_instance = TailgateService(
-        cfg, storage, build_rails(cfg), newsletter=_build_newsletter(cfg)
+        cfg,
+        storage,
+        build_rails(cfg),
+        newsletter=_build_newsletter(cfg),
+        notifier=_build_notifier(cfg),
     )
     limiter = RateLimiter(cfg.server.rate_limit.requests_per_minute)
     order_limiter = RateLimiter(cfg.server.rate_limit.orders_per_hour_per_ip, window_seconds=3600)
+    lookup_limiter = RateLimiter(
+        cfg.notifier.lookup_emails_per_contact_per_hour, window_seconds=3600
+    )
 
     if not cfg.server.admin.password or not cfg.server.admin.session_secret:
         logging.getLogger("tailgate").warning(
@@ -206,7 +221,7 @@ def create_app(config_path=None, config=None) -> FastAPI:
     @app.get("/api/v1/orders/{order_ref}")
     def order_status(order_ref: str, token: str, request: Request) -> dict:
         guard(request)
-        if service_instance.verify_status_token(token) != order_ref:
+        if service_instance.resolve_status_token(token) != order_ref:
             raise HTTPException(status_code=403, detail="Invalid link")
         order = storage.get_order(order_ref)
         if order is None:
@@ -214,6 +229,7 @@ def create_app(config_path=None, config=None) -> FastAPI:
         # the customer-facing cancellation deadline (earlier of the ordering
         # cutoff and the refund floor)
         cancellation_deadline = None
+        pickup_at = None
         drop = storage.get_drop(order.drop_id)
         if drop is not None:
             from ..cutoff import cancellation_deadline as compute_deadline
@@ -223,14 +239,42 @@ def create_app(config_path=None, config=None) -> FastAPI:
                 order.fulfillment_type,
                 min_hours_before_pickup=cfg.cancellation.min_hours_before_pickup,
             ).isoformat()
+            option = next(
+                (o for o in drop.fulfillment_options if o.type == order.fulfillment_type),
+                None,
+            )
+            if option is not None and option.pickup_at is not None:
+                pickup_at = option.pickup_at.isoformat()
         return {
             "order_ref": order.id,
             "status": order.status.value,
             "lines": [line.model_dump() for line in order.lines],
             "total_cents": order.total_with_fee_cents,
+            "drop_id": order.drop_id,
             "pickup_point": order.pickup_point_slug,
+            "pickup_at": pickup_at,
             "cancellable": order.status.value in ("pending", "paid"),
             "cancellation_deadline": cancellation_deadline,
+        }
+
+    @app.post("/api/v1/orders/lookup")
+    async def lookup_orders(request: Request):
+        """Email magic links for a contact's active orders.
+
+        Uniform response regardless of whether orders exist — no email
+        enumeration. Rate-limited per IP (abuse ceiling for the mail relay).
+        """
+        if not lookup_limiter.allow(client_ip(request)):
+            raise HTTPException(status_code=429, detail="Too many requests")
+        guard(request)
+        body = await request.json()
+        contact = (body.get("contact") or "").strip()
+        if not contact or "@" not in contact or len(contact) > 200:
+            raise HTTPException(status_code=400, detail="Enter a valid email address.")
+        await service_instance.lookup_orders(contact)
+        return {
+            "sent": True,
+            "message": "If an order exists for that email, we've sent the link(s).",
         }
 
     @app.post("/api/v1/orders/{order_ref}/cancel")
@@ -335,7 +379,7 @@ def create_app(config_path=None, config=None) -> FastAPI:
 
     def status_context(order_ref: str, token: str, extra: dict) -> dict | None:
         """Status-page template context, or None if the token is invalid."""
-        if service_instance.verify_status_token(token) != order_ref:
+        if service_instance.resolve_status_token(token) != order_ref:
             return None
         order = storage.get_order(order_ref)
         if order is None:

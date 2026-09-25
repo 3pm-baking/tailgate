@@ -6,7 +6,7 @@ from datetime import timedelta
 
 import pytest
 
-from tailgate.models import OrderStatus
+from tailgate.models import FulfillmentOption, FulfillmentType, OrderStatus, PickupPoint
 from tailgate.service import OrderError
 
 from .conftest import NOW, make_drop, make_square_webhook_body
@@ -158,7 +158,7 @@ class TestCreateOrder:
         class FailingRail:
             slug = "square"
 
-            async def create_payment(self, order, *, redirect_url=None):
+            async def create_payment(self, order, *, redirect_url=None, note=None):
                 raise RailError("square down")
 
         service.rails["square"] = FailingRail()
@@ -230,6 +230,126 @@ class TestAvailability:
         opt = data["drops"][0]["fulfillment_options"][0]
         assert opt["status"] == "closed"
         assert opt["next_open_drop_id"] == "d2"  # the next open drop
+
+    async def test_pickup_at_and_windows_exposed(self, service) -> None:
+        pickup_at = NOW + timedelta(days=2, hours=6)
+        point = PickupPoint(
+            slug="west-asheville",
+            label="West Asheville Tailgate Market",
+            window_start="15:30",
+            window_end="18:30",
+        )
+        drop = make_drop("d1", pickup_cutoff=NOW + timedelta(days=2))
+        drop = drop.model_copy(
+            update={
+                "fulfillment_options": (
+                    FulfillmentOption(
+                        type=FulfillmentType.PICKUP,
+                        cutoff=NOW + timedelta(days=2),
+                        pickup_at=pickup_at,
+                        pickup_points=(point,),
+                    ),
+                )
+            }
+        )
+        service.storage.upsert_drop(drop)
+        opt = service.availability(now=NOW)["drops"][0]["fulfillment_options"][0]
+        assert opt["pickup_at"] == pickup_at.isoformat()
+        assert opt["pickup_points"][0]["window_start"] == "15:30"
+        assert opt["pickup_points"][0]["window_end"] == "18:30"
+
+    async def test_pickup_at_none_when_unset(self, service) -> None:
+        seed_drop(service)
+        opt = service.availability(now=NOW)["drops"][0]["fulfillment_options"][0]
+        assert opt["pickup_at"] is None
+        assert opt["pickup_points"][0]["window_start"] is None
+        assert opt["pickup_points"][0]["window_end"] is None
+
+
+class TestRecoveryTokens:
+    async def test_recovery_token_roundtrip(self, service) -> None:
+        token = service.recovery_token("o1")
+        assert service.resolve_status_token(token) == "o1"
+
+    async def test_recovery_token_accepted_by_cancel(self, service) -> None:
+        seed_drop(service)
+        created = await service.create_order(
+            drop_id="d1",
+            fulfillment_type="pickup",
+            pickup_point_slug="west-asheville",
+            lines_spec=[{"item": "cheesecake", "unit": "slice", "quantity": 1}],
+            customer_name="J",
+            customer_contact="j@x.com",
+        )
+        order_ref = created.order.id
+        token = service.recovery_token(order_ref)
+        order = await service.cancel_order(order_ref, token=token)
+        assert order.status is OrderStatus.CANCELED
+
+    async def test_recovery_token_expiry(self, service) -> None:
+        from itsdangerous import BadSignature
+
+        token = service.recovery_token("o1")
+        with pytest.raises(BadSignature):
+            service._recovery_signer().loads(token, max_age=-1)
+        assert service.verify_recovery_token(token) == "o1"  # sanity: valid now
+
+
+class TestLookupOrders:
+    async def test_sends_email_with_fresh_link(self, service, storage) -> None:
+        from tailgate.config import NotifierConfig
+        from tailgate.notifier import EmailNotifier
+
+        seed_drop(service)
+        await service.create_order(
+            drop_id="d1",
+            fulfillment_type="pickup",
+            pickup_point_slug="west-asheville",
+            lines_spec=[{"item": "cheesecake", "unit": "slice", "quantity": 1}],
+            customer_name="J",
+            customer_contact="jane@example.com",
+        )
+        import tempfile
+
+        outbox = tempfile.mkdtemp()
+        service.notifier = EmailNotifier(
+            NotifierConfig(enabled=True, backend="file", outbox_dir=outbox)
+        )
+        count = await service.lookup_orders("Jane@example.com")  # case-insensitive
+        assert count == 1
+        files = list(__import__("pathlib").Path(outbox).glob("*.txt"))
+        assert len(files) == 1
+        content = files[0].read_text()
+        assert "jane@example.com" in content
+        assert "/order-status/?ref=" in content
+
+    async def test_no_email_for_unknown_contact(self, service) -> None:
+        import tempfile
+
+        from tailgate.config import NotifierConfig
+        from tailgate.notifier import EmailNotifier
+
+        outbox = tempfile.mkdtemp()
+        service.notifier = EmailNotifier(
+            NotifierConfig(enabled=True, backend="file", outbox_dir=outbox)
+        )
+        assert await service.lookup_orders("nobody@example.com") == 0
+        assert not list(__import__("pathlib").Path(outbox).iterdir())
+
+    async def test_disabled_notifier_noop(self, service) -> None:
+        assert await service.lookup_orders("jane@example.com") == 0
+
+    async def test_phone_contact_skipped(self, service) -> None:
+        import tempfile
+
+        from tailgate.config import NotifierConfig
+        from tailgate.notifier import EmailNotifier
+
+        outbox = tempfile.mkdtemp()
+        service.notifier = EmailNotifier(
+            NotifierConfig(enabled=True, backend="file", outbox_dir=outbox)
+        )
+        assert await service.lookup_orders("555-1234") == 0
 
 
 class TestWebhook:

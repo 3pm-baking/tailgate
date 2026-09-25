@@ -142,6 +142,16 @@ class TestOrderStatus:
         response = client.get(f"/api/v1/orders/{created['order_ref']}", params={"token": "forged"})
         assert response.status_code == 403
 
+    def test_status_includes_drop_and_pickup_at(self, client: TestClient, seeded_storage) -> None:
+        created = client.post("/api/v1/orders", json=ORDER_BODY).json()
+        response = client.get(
+            f"/api/v1/orders/{created['order_ref']}", params={"token": created["status_token"]}
+        )
+        data = response.json()
+        assert data["drop_id"] == "d1"
+        # conftest drops set no pickup_at
+        assert data["pickup_at"] is None
+
 
 class TestWebhook:
     def test_valid_signature_marks_paid(self, client: TestClient, seeded_storage) -> None:
