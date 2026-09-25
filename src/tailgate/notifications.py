@@ -71,7 +71,12 @@ class Route:
 
     def _client_or_default(self) -> httpx.AsyncClient:
         if self._client is None:
-            self._client = httpx.AsyncClient(timeout=10)
+            # Cloudflare bot protection (error 1010) blocks default python
+            # user-agents — discord.com webhooks need a browser-like UA.
+            self._client = httpx.AsyncClient(
+                timeout=10,
+                headers={"User-Agent": "tailgate/1.0 (+https://github.com/3pm-baking)"},
+            )
         return self._client
 
     async def send(self, payload: dict[str, Any]) -> bool:  # pragma: no cover
