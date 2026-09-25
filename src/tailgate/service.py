@@ -351,7 +351,9 @@ class TailgateService:
         if payment.redirect_url:
             order = order.model_copy(update={"rail_ref": _extract_ref(payment)})
         await self._maybe_subscribe(order)
-        self.notifications.dispatch("order.created", order, at=now)
+        self.notifications.dispatch(
+            "order.created", order, at=now, pickup=self._pickup_details(drop, option)
+        )
         return CreateResult(order=order, payment=payment, status_token=token)
 
     async def _maybe_subscribe(self, order: Order) -> None:
@@ -408,6 +410,21 @@ class TailgateService:
             if z == zone:
                 return cents
         return option.delivery.default_fee_cents
+
+    def _pickup_details(self, drop: Drop, option, order: Order | None = None) -> dict[str, str]:
+        """Human-readable pickup references for notification payloads."""
+        slug = (order.pickup_point_slug if order else None) or (
+            option.pickup_points[0].slug if option.pickup_points else None
+        )
+        point = next((p for p in option.pickup_points if p.slug == slug), None)
+        if point is None:
+            return {}
+        when = ""
+        if option.pickup_at is not None:
+            when = option.pickup_at.strftime("%a, %b %-d")
+            if point.window_start and point.window_end:
+                when += f" · {_clock(point.window_start)}–{_clock(point.window_end)}"
+        return {"label": point.label, "when": when}
 
     def _fulfillment_note(self, drop: Drop, option, order: Order) -> str:
         """Fulfillment summary attached to payment line items so the provider's
@@ -488,7 +505,18 @@ class TailgateService:
                 at=updated.paid_at,
             )
             if result.status is OrderStatus.PAID:
-                self.notifications.dispatch("order.paid", result, at=updated.paid_at)
+                drop = self.storage.get_drop(order.drop_id)
+                option = (
+                    self._option_or_error(drop, order.fulfillment_type)
+                    if drop is not None
+                    else None
+                )
+                self.notifications.dispatch(
+                    "order.paid",
+                    result,
+                    at=updated.paid_at,
+                    pickup=self._pickup_details(drop, option, order) if option else {},
+                )
             return result
         return order
 
@@ -519,7 +547,16 @@ class TailgateService:
         if order.status is OrderStatus.PENDING:
             # unpaid: just cancel + release
             canceled = self.storage.update_order_status(order.id, OrderStatus.CANCELED, at=now)
-            self.notifications.dispatch("order.canceled", canceled, at=now)
+            drop = self.storage.get_drop(order.drop_id)
+            option = (
+                self._option_or_error(drop, order.fulfillment_type) if drop is not None else None
+            )
+            self.notifications.dispatch(
+                "order.canceled",
+                canceled,
+                at=now,
+                pickup=self._pickup_details(drop, option, order) if option else {},
+            )
             return canceled
 
         # paid: check cancellation window (owner bypasses)
@@ -546,7 +583,13 @@ class TailgateService:
         updated = self.storage.update_order_status(
             order.id, OrderStatus.CANCELED, refund_ref=refund_ref, at=now
         )
-        self.notifications.dispatch("order.canceled", updated, at=now)
+        option = self._option_or_error(drop, order.fulfillment_type)
+        self.notifications.dispatch(
+            "order.canceled",
+            updated,
+            at=now,
+            pickup=self._pickup_details(drop, option, order),
+        )
         return updated
 
     # -- fulfillment -------------------------------------------------------
@@ -557,7 +600,15 @@ class TailgateService:
         status = OrderStatus.NO_SHOW if no_show else OrderStatus.FULFILLED
         updated = self.storage.update_order_status(order.id, status)
         if not no_show:
-            self.notifications.dispatch("order.fulfilled", updated)
+            drop = self.storage.get_drop(order.drop_id)
+            option = (
+                self._option_or_error(drop, order.fulfillment_type) if drop is not None else None
+            )
+            self.notifications.dispatch(
+                "order.fulfilled",
+                updated,
+                pickup=self._pickup_details(drop, option, order) if option else {},
+            )
         return updated
 
 
@@ -565,6 +616,13 @@ def _capacity_only(drop: Drop, lines: list[OrderLine], committed: dict[str, int]
     from .capacity import check_capacity
 
     return check_capacity(drop, lines, committed)
+
+
+def _clock(hhmm: str) -> str:
+    """'15:30' → '3:30 PM'."""
+    hour, minute = (int(part) for part in hhmm.split(":"))
+    ampm = "PM" if hour >= 12 else "AM"
+    return f"{hour % 12 or 12}:{minute:02d} {ampm}"
 
 
 def _extract_ref(payment: PaymentInstructions) -> str | None:

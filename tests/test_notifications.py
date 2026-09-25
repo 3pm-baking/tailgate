@@ -32,6 +32,17 @@ class TestEventPayload:
         assert payload["lines"] == [{"item": "cheesecake", "unit": "slice", "qty": 2}]
         assert payload["customer_name"] == "Jane"
         assert payload["pickup_point"] == "west-asheville"
+        assert payload["pickup_label"] is None
+        assert payload["pickup_when"] is None
+
+    def test_pickup_details_included(self) -> None:
+        pickup = {
+            "label": "West Asheville Tailgate Market",
+            "when": "Tue, Sep 29 · 3:30 PM–6:30 PM",
+        }
+        payload = event_payload("order.paid", make_order(status="paid"), at=NOW, pickup=pickup)
+        assert payload["pickup_label"] == "West Asheville Tailgate Market"
+        assert payload["pickup_when"] == "Tue, Sep 29 · 3:30 PM–6:30 PM"
 
 
 class TestDiscordRoute:

@@ -33,8 +33,14 @@ EVENT_TITLES = {
 }
 
 
-def event_payload(event: str, order: Order, at: datetime | None = None) -> dict[str, Any]:
-    """Transport-agnostic event payload."""
+def event_payload(
+    event: str,
+    order: Order,
+    at: datetime | None = None,
+    pickup: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Transport-agnostic event payload. ``pickup`` (optional) carries
+    human-readable fulfillment references: {"label", "when"}."""
     return {
         "event": event,
         "order_id": order.id,
@@ -47,6 +53,8 @@ def event_payload(event: str, order: Order, at: datetime | None = None) -> dict[
         ],
         "customer_name": order.customer_name,
         "pickup_point": order.pickup_point_slug,
+        "pickup_label": (pickup or {}).get("label"),
+        "pickup_when": (pickup or {}).get("when"),
         "at": (at or datetime.now(UTC)).isoformat(),
     }
 
@@ -70,6 +78,15 @@ class Route:
         raise NotImplementedError
 
 
+def pickup_value(payload: dict[str, Any]) -> str:
+    """Human pickup reference: label + when, falling back to the slug."""
+    label = payload.get("pickup_label") or payload.get("pickup_point")
+    when = payload.get("pickup_when")
+    if not label:
+        return "—"
+    return f"{label} · {when}" if when else label
+
+
 class DiscordRoute(Route):
     """Discord webhook: rich embed card."""
 
@@ -87,7 +104,7 @@ class DiscordRoute(Route):
                 {"name": "Total", "value": f"${payload['total_cents'] / 100:.2f}", "inline": True},
                 {"name": "Items", "value": lines or "—"},
                 {"name": "Customer", "value": payload["customer_name"] or "—", "inline": True},
-                {"name": "Pickup", "value": payload["pickup_point"] or "—", "inline": True},
+                {"name": "Pickup", "value": pickup_value(payload), "inline": True},
             ],
             "timestamp": payload["at"],
             "footer": {"text": "tailgate"},
@@ -157,14 +174,20 @@ class NotificationHub:
     def __init__(self, routes: list[Route]) -> None:
         self.routes = routes
 
-    def dispatch(self, event: str, order: Order, at: datetime | None = None) -> None:
+    def dispatch(
+        self,
+        event: str,
+        order: Order,
+        at: datetime | None = None,
+        pickup: dict[str, str] | None = None,
+    ) -> None:
         """Fire-and-forget: never raises, never blocks the caller.
 
         Inside a running loop (FastAPI request handlers) the send is a task
         on that loop; without a loop (sync callers) it runs on a daemon
         thread with its own loop.
         """
-        payload = event_payload(event, order, at)
+        payload = event_payload(event, order, at, pickup)
         for route in self.routes:
             if not route.handles(event):
                 continue
