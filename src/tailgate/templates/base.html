@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Pre-Order{% endblock %} · tailgate</title>
+  <style>
+    :root { --ink: #1a1a1a; --paper: #faf8f5; --line: #d8d2c8; --accent: #7a4a2b; }
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; color: var(--ink); background: var(--paper); margin: 0; }
+    .container { max-width: 640px; margin: 2rem auto; padding: 0 1rem; }
+    h1 { font-size: 1.4rem; } h2 { font-size: 1.1rem; }
+    .card { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 1rem; margin-bottom: 1rem; }
+    .sold-out { opacity: 0.45; }
+    .badge { display: inline-block; border: 1px solid var(--line); border-radius: 6px; padding: 0 6px; font-size: 0.8rem; }
+    .badge--closed { background: #f3e8e8; }
+    .error { background: #fbeaea; border: 1px solid #d8a0a0; border-radius: 8px; padding: 0.6rem 0.8rem; }
+    table { width: 100%; border-collapse: collapse; } td, th { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: left; }
+    input, select, button { font: inherit; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; }
+    button { background: var(--ink); color: #fff; cursor: pointer; }
+    .muted { color: #777; font-size: 0.85rem; }
+    .hp { position: absolute; left: -9999px; }  /* honeypot */
+  </style>
+</head>
+<body>
+  <div class="container">
+    {% block content %}{% endblock %}
+  </div>
+</body>
+</html>

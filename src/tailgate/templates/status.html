@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Order {{ order.id }}{% endblock %}
+{% block content %}
+<h1>Order {{ order.id }}</h1>
+<div class="card">
+  <p><span class="badge">{{ order.status.value }}</span></p>
+  <table>
+    {% for line in order.lines %}
+      <tr><td>{{ line.item_slug }} ({{ line.unit_name }})</td><td>×{{ line.quantity }}</td></tr>
+    {% endfor %}
+    <tr><th>Total</th><th>${{ "%.2f" % (order.total_with_fee_cents / 100) }}</th></tr>
+  </table>
+  {% if order.pickup_point_slug %}<p class="muted">Pickup: {{ order.pickup_point_slug }}</p>{% endif %}
+
+  {% if order.status.value in ("pending", "paid") %}
+    <form method="post" action="/api/v1/orders/{{ order.id }}/cancel"
+          onsubmit="this.querySelector('input[name=token]').value = '{{ token }}'">
+      <input type="hidden" name="token" value="{{ token }}">
+      <button type="submit">Cancel order</button>
+    </form>
+    <p class="muted">Cancellations close at the order deadline.</p>
+  {% endif %}
+</div>
+{% endblock %}

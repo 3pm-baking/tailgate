@@ -1,0 +1,134 @@
+"""Owner console — admin routes with session auth.
+
+Minimal by design: login, orders view (fulfill / no-show / cancel+refund),
+and drop management. Session cookie is signed (itsdangerous), HttpOnly,
+Secure, SameSite=lax. CSRF: same-site cookie + POST-only mutations.
+"""
+
+from __future__ import annotations
+
+import secrets
+
+from fastapi import APIRouter, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
+
+from ..config import TailgateConfig
+from ..models import OrderStatus
+from ..service import OrderError, TailgateService
+from ..storage import Storage
+from .app import RateLimiter
+
+SESSION_COOKIE = "tg_session"
+
+
+def _make_signer(config: TailgateConfig):
+    from itsdangerous import URLSafeSerializer
+
+    secret = config.server.admin.session_secret or secrets.token_hex(32)
+    return URLSafeSerializer(secret, salt="tailgate-admin")
+
+
+def register_admin_routes(
+    app, config: TailgateConfig, storage: Storage, service: TailgateService, templates
+) -> None:
+    signer = _make_signer(config)
+    router = APIRouter(prefix="/admin")
+    login_limiter = RateLimiter(limit=5, window_seconds=900)  # 5 attempts / 15 min
+
+    def client_ip(request: Request) -> str:
+        cf_ip = request.headers.get("cf-connecting-ip", "").strip()
+        if cf_ip:
+            return cf_ip
+        return request.client.host if request.client else "unknown"
+
+    def require_admin(request: Request) -> None:
+        if config.server.admin.tailscale_only:
+            host = request.client.host if request.client else ""
+            if not host.startswith("100."):  # Tailscale CGNAT range
+                raise HTTPException(status_code=403, detail="Admin is Tailscale-only")
+        cookie = request.cookies.get(SESSION_COOKIE)
+        if not cookie:
+            raise HTTPException(status_code=401, detail="Not signed in")
+        try:
+            data = signer.loads(cookie)
+            if not data.get("admin"):
+                raise ValueError
+        except Exception:
+            raise HTTPException(status_code=401, detail="Not signed in") from None
+
+    @router.get("/login", response_class=HTMLResponse)
+    async def login_page(request: Request):
+        return templates.TemplateResponse(request, "admin/login.html", {})
+
+    @router.post("/login")
+    async def login(request: Request, password: str = Form(...)):
+        if not login_limiter.allow(client_ip(request)):
+            raise HTTPException(status_code=429, detail="Too many attempts — wait 15 minutes")
+        expected = config.server.admin.password
+        if not expected or not secrets.compare_digest(password, expected):
+            return templates.TemplateResponse(
+                request, "admin/login.html", {"error": "Wrong password"}, status_code=401
+            )
+        response = RedirectResponse("/admin/orders", status_code=303)
+        response.set_cookie(
+            SESSION_COOKIE,
+            signer.dumps({"admin": True}),
+            httponly=True,
+            samesite="lax",
+            secure=request.url.scheme == "https",  # Secure behind TLS (tunnel/prod)
+            max_age=60 * 60 * 12,
+        )
+        return response
+
+    @router.get("/orders", response_class=HTMLResponse)
+    async def orders_page(request: Request, drop_id: str = "", status: str = ""):
+        require_admin(request)
+        status_filter = OrderStatus(status) if status else None
+        orders = storage.list_orders(drop_id=drop_id or None, status=status_filter)
+        drops = storage.list_drops()
+        return templates.TemplateResponse(
+            request,
+            "admin/orders.html",
+            {"orders": orders, "drops": drops, "drop_id": drop_id, "status": status},
+        )
+
+    @router.post("/orders/{order_id}/fulfill")
+    async def fulfill(request: Request, order_id: str, no_show: str = Form(default="")):
+        require_admin(request)
+        try:
+            service.fulfill_order(order_id, no_show=bool(no_show))
+        except OrderError as exc:
+            raise HTTPException(status_code=400, detail=exc.message) from exc
+        return RedirectResponse("/admin/orders", status_code=303)
+
+    @router.post("/orders/{order_id}/cancel")
+    async def admin_cancel(request: Request, order_id: str):
+        require_admin(request)
+        try:
+            await service.cancel_order(order_id, owner=True)
+        except OrderError as exc:
+            raise HTTPException(status_code=400, detail=exc.message) from exc
+        return RedirectResponse("/admin/orders", status_code=303)
+
+    @router.get("/drops", response_class=HTMLResponse)
+    async def drops_page(request: Request):
+        require_admin(request)
+        drops = storage.list_drops()
+        return templates.TemplateResponse(request, "admin/drops.html", {"drops": drops})
+
+    @router.post("/drops")
+    async def upsert_drop(request: Request):
+        """Upsert a drop from JSON (used by the publish pipeline and console)."""
+        require_admin(request)
+
+        body = await request.json()
+        from ..models import Drop
+
+        try:
+            drop = Drop.model_validate(body)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid drop: {exc}") from exc
+        storage.upsert_drop(drop)
+        return {"ok": True, "drop_id": drop.id}
+
+    app.include_router(router)

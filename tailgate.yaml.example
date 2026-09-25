@@ -1,0 +1,47 @@
+# tailgate policy configuration (slow-changing).
+# Mutable state (drops, orders) lives in the database, never here.
+#
+# Secrets (Square token, webhook key, admin password, session secret) come
+# from the environment — see .env.example. This file holds only policy.
+
+schema_version: 1
+
+server:
+  base_url: https://preorder.example.com      # public URL of this service
+  site_origin: https://shop.example.com       # allowed CORS origin (your site)
+  db_path: /app/data/tailgate.db              # canonical DB location in the container
+  publish_window_days: 14                     # rolling drop-generation window
+  rate_limit:
+    requests_per_minute: 30
+    orders_per_hour_per_ip: 3
+  spam:
+    honeypot_field: website                   # hidden form field; bots fill it
+    turnstile_enabled: false                  # optional Cloudflare Turnstile
+  admin:
+    tailscale_only: false                     # true = admin reachable via Tailscale only
+
+orders:
+  max_items_per_order: 12
+  max_orders_per_customer_per_drop: 2
+  payment_grace_minutes: 10                   # in-flight payment window past cutoff
+
+rails:
+  square:
+    enabled: true
+    environment: production                   # or "sandbox"
+    api_version: "2026-08-19"                 # pinned Square-Version
+    # access_token + location_id come from env:
+    #   SQUARE_ACCESS_TOKEN, SQUARE_WEBHOOK_SIGNATURE_KEY
+    # location_id is set per deployment (Square dashboard -> Locations)
+  cash:
+    enabled: false                            # built but off — the ghost rule
+
+cancellation:
+  self_service: true
+  deadline: at_cutoff                         # orders AND cancellations close together
+
+newsletter:
+  enabled: false
+  # api_url: http://localhost:9000            # Listmonk on the same host
+  # list_id: 2
+  default_checked: false                      # unchecked = cleanest consent

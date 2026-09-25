@@ -1,0 +1,115 @@
+{% extends "base.html" %}
+{% block title %}Pre-Order{% endblock %}
+{% block content %}
+<h1>Pre-Order</h1>
+{% if error %}<p class="error">{{ error }}</p>{% endif %}
+
+{% for drop in availability.drops %}
+<div class="card">
+  <h2>{{ drop.drop_id }}</h2>
+  {% for opt in drop.fulfillment_options %}
+    <p>
+      <span class="badge {% if opt.status == 'closed' %}badge--closed{% endif %}">{{ opt.type }}</span>
+      {% if opt.status == 'open' %}
+        order by {{ opt.cutoff }}
+      {% else %}
+        closed — next pickup: {{ opt.next_open_drop_id or "check back soon" }}
+      {% endif %}
+    </p>
+  {% endfor %}
+
+  {% set open_options = drop.fulfillment_options | selectattr("status", "equalto", "open") | list %}
+  {% if open_options %}
+  <form method="post" action="/submit" class="tg-form" data-drop="{{ drop.drop_id }}">
+    <input type="hidden" name="drop_id" value="{{ drop.drop_id }}">
+    <input type="text" name="{{ config.server.spam.honeypot_field }}" class="hp" tabindex="-1" autocomplete="off">
+
+    <label>Fulfillment
+      <select name="fulfillment_type" class="tg-ff" data-drop="{{ drop.drop_id }}">
+        {% for opt in open_options %}
+          <option value="{{ opt.type }}">{{ opt.type }}</option>
+        {% endfor %}
+      </select>
+    </label><br>
+
+    <label class="tg-pickup-field" data-drop="{{ drop.drop_id }}">Pickup location
+      <select name="pickup_point" class="tg-pickup" data-drop="{{ drop.drop_id }}">
+        {% for opt in open_options if opt.type == "pickup" %}
+          {% for p in opt.pickup_points %}
+            <option value="{{ p.slug }}">{{ p.label }}</option>
+          {% endfor %}
+        {% endfor %}
+      </select>
+    </label><br>
+
+    <label class="tg-zone-field" data-drop="{{ drop.drop_id }}" style="display:none">Delivery zone
+      <select name="zone" class="tg-zone" data-drop="{{ drop.drop_id }}">
+        {% for opt in open_options if opt.type == "delivery" %}
+          {% for z in opt.delivery.zones %}
+            <option value="{{ z }}">{{ z }}</option>
+          {% endfor %}
+        {% endfor %}
+      </select>
+    </label><br>
+
+    {% for item in drop['items'] %}
+      <div class="card {% if item.sold_out %}sold-out{% endif %}">
+        <strong>{{ item.name }}</strong>
+        {% if item.sold_out %}<span class="badge badge--closed">sold out</span>{% endif %}
+        {% for unit in item.units %}
+          <div class="tg-unit-row" data-ff="{{ unit.fulfillment_types | join(',') }}">
+            {{ unit.name }} — ${{ unit.price }}
+            {% if not item.sold_out %}
+              <input type="number" name="qty:{{ item.slug }}:{{ unit.name }}"
+                     min="0" max="{{ item.remaining or 99 }}" value="0" style="width:5em">
+            {% endif %}
+          </div>
+        {% endfor %}
+      </div>
+    {% endfor %}
+
+    <label>Name <input type="text" name="name" required></label><br>
+    <label>Email or phone <input type="text" name="contact" required></label><br><br>
+
+    {% if config.newsletter.enabled %}
+      <label>
+        <input type="checkbox" name="newsletter">
+        Also send me the monthly newsletter
+      </label><br>
+    {% endif %}
+
+    <button type="submit">Continue to payment</button>
+  </form>
+  {% else %}
+  <p class="muted">This pickup window has closed.</p>
+  {% endif %}
+</div>
+{% endfor %}
+
+<script>
+// Fulfillment selector: toggle pickup/zone fields and hide ineligible units.
+document.querySelectorAll(".tg-ff").forEach(function (select) {
+  var drop = select.dataset.drop;
+  var form = select.closest("form");
+
+  function update() {
+    var ff = select.value;
+    form.querySelectorAll(".tg-pickup-field").forEach(function (el) {
+      el.style.display = ff === "pickup" ? "" : "none";
+    });
+    form.querySelectorAll(".tg-zone-field").forEach(function (el) {
+      el.style.display = ff === "delivery" ? "" : "none";
+    });
+    form.querySelectorAll(".tg-unit-row").forEach(function (row) {
+      var allowed = (row.dataset.ff || "").split(",");
+      row.style.display = allowed.indexOf(ff) >= 0 ? "" : "none";
+      var qty = row.querySelector("input[type=number]");
+      if (qty && allowed.indexOf(ff) < 0) qty.value = 0; // never submit hidden units
+    });
+  }
+
+  select.addEventListener("change", update);
+  update();
+});
+</script>
+{% endblock %}

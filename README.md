@@ -1,0 +1,222 @@
+# tailgate
+
+Self-hosted pre-order engine for market vendors.
+
+Customers pre-order from a rotating menu for market-booth pickup, pay through
+the vendor's own payment account, and the vendor manages everything through a
+light owner console and CLI. **No platform fee. Your data, your database, your
+website.**
+
+```
+customer → your website (widget) → hosted order form → your Square checkout
+                                     ↓ webhook
+                              your database → owner console / CLI / analytics
+```
+
+## Why
+
+Hosted platforms (Shopify + apps, bakery SaaS) charge a platform fee on every
+order — typically 5% + $0.50 *on top of* payment processing (~9% all-in on a
+small order) — and keep your order data in their dashboard. tailgate costs
+nothing beyond payment processing (~2.9% + 30¢ via your own Square account)
+and stores every order in your own database, joinable with whatever analytics
+you already run.
+
+## Core concepts (domain-agnostic)
+
+The core never mentions markets, recipes, or bakeries. Deploying applications
+map their own vocabulary onto these types via configuration.
+
+| Term | Meaning |
+|---|---|
+| **drop** | A selling event with cutoffs and fulfillment options |
+| **item** | A pre-orderable product with units, prices, and capacity |
+| **unit** | A sellable form of an item (e.g. `slice` vs `whole`), each with its own price and allowed fulfillment types |
+| **pickup point** | A place/time where fulfillment happens |
+| **rail** | A payment provider (Square, cash, ...) — pluggable adapter |
+| **capacity** | Per-item and per-drop order limits, race-safe |
+| **cutoff** | The instant after which a drop stops accepting orders (and cancellations) |
+
+## Architecture
+
+```
+┌────────────────────────────────────────────────────┐
+│ SERVICE (this package, Docker on your host)        │
+│   pure core: models, cutoff + capacity engines     │
+│   rails: square (checkout + webhook), cash         │
+│   storage: SQLite (your canonical DB)              │
+│   owner console: /admin (password, session cookie) │
+└─────────────────┬──────────────────────────────────┘
+                  │ versioned API — the only bridge
+┌─────────────────▼──────────────────────────────────┐
+│ API (/api/v1/*)                                    │
+│   GET  /api/v1/availability      public, read-only │
+│   POST /api/v1/orders            create + redirect │
+│   GET  /api/v1/orders/{ref}      magic-link status │
+│   POST /api/v1/orders/{ref}/cancel                 │
+│   POST /webhooks/{rail}          signature-verified│
+└─────────────────┬──────────────────────────────────┘
+                  │ JSON only
+┌─────────────────▼──────────────────────────────────┐
+│ FRONT-END (any static site — fully independent)    │
+│   availability widget, badges, order-status chip   │
+└────────────────────────────────────────────────────┘
+```
+
+**Separation of concerns**: the service owns business rules (cutoffs,
+capacity, pricing, state); the API is a stable versioned contract; the
+front-end is a pure consumer. Either side can evolve without touching the
+other.
+
+## Setup
+
+### 1. Square Developer app (one-time)
+
+1. Sign in at [developer.squareup.com](https://developer.squareup.com) with
+   your Square account
+2. **Create an app** → note the *Personal Access Token*
+3. **Webhooks**: add a subscription for `payment.updated`, pointing at
+   `https://preorder.yourdomain.com/webhooks/square`; note the *signature key*
+4. **Locations**: note the location ID online orders should attach to
+5. **Cash App Pay**: enable in Dashboard → Settings → Checkout (optional)
+
+### 2. Configure
+
+```bash
+cp tailgate.yaml.example tailgate.yaml   # policy config (committed)
+cp .env.example .env                     # secrets (never committed)
+```
+
+Fill in `.env`:
+
+| Variable | Source |
+|---|---|
+| `SQUARE_ACCESS_TOKEN` | Square Developer dashboard |
+| `SQUARE_WEBHOOK_SIGNATURE_KEY` | Square webhook subscription |
+| `TAILGATE_ADMIN_PASSWORD` | your choice (owner console login) |
+| `TAILGATE_SESSION_SECRET` | `python -c "import secrets; print(secrets.token_hex(32))"` |
+
+Edit `tailgate.yaml` for policy: rate limits, spam controls, cancellation
+window, newsletter opt-in, publish window. **Secrets never go in this file.**
+
+### 3. Run
+
+```bash
+docker compose up -d          # binds 127.0.0.1:8000
+curl localhost:8000/health    # {"status": "ok", ...}
+```
+
+Point your Cloudflare Tunnel (or reverse proxy) route at port 8000. The
+service must be reachable by Square's webhook endpoint over HTTPS.
+
+### 4. Create your first drop
+
+Drops are data, not config — they live in the database and change weekly.
+Create one via the owner console:
+
+```bash
+curl -X POST https://preorder.yourdomain.com/admin/drops \
+  -H "Content-Type: application/json" \
+  -b "tg_session=<your admin session>" \
+  -d '{
+    "id": "2026-09-29",
+    "items": [{
+      "slug": "cheesecake", "name": "Cheesecake",
+      "units": [
+        {"name": "slice", "price_cents": 600, "fulfillment_types": ["pickup"]},
+        {"name": "whole", "price_cents": 4500, "price_source": "wholesale",
+         "fulfillment_types": ["pickup", "delivery"]}
+      ]
+    }],
+    "fulfillment_options": [{
+      "type": "pickup",
+      "cutoff": "2026-09-28T18:00:00-04:00",
+      "pickup_points": [{"slug": "west-asheville", "label": "West Asheville Tailgate"}]
+    }],
+    "capacity": {"item_caps": {"cheesecake": 6}, "total_cap": 100}
+  }'
+```
+
+Or drive it programmatically — drops are plain JSON, so a scheduled script
+can generate them from your own schedule source (see "Drop generation" below).
+
+### 5. Wire up your website
+
+Your static site consumes the API — no server needed:
+
+```js
+const res = await fetch("https://preorder.yourdomain.com/api/v1/availability");
+const { drops } = await res.json();
+// render remaining counts, sold-out states, closed markets (with tooltips)
+```
+
+Link your "Pre-order" button to the hosted form (`https://preorder.yourdomain.com/`)
+or embed it in an iframe. The availability endpoint is CORS-locked to your
+site's origin (set `server.site_origin`).
+
+## Operations
+
+### Owner console (`/admin`)
+
+- **Orders**: filter by drop/status; mark fulfilled, no-show, or cancel+refund
+- **Drops**: view capacity and cutoffs; upsert drops as JSON
+- Auth: single password → signed session cookie (HttpOnly, Secure, SameSite).
+  Set `admin.tailscale_only: true` to restrict the console to your tailnet.
+
+### Order lifecycle
+
+```
+pending → paid (webhook) → fulfilled | no_show
+        └→ canceled (auto-refund before cutoff) | expired (grace window)
+```
+
+- **Prepaid only by default**: capacity is reserved by *paid* orders; the
+  cash rail exists but ships disabled (no baking against ghosts)
+- **Cancellation**: self-service via the magic link until the cutoff; the
+  refund is automatic via Square's Refunds API and capacity is released
+- **Grace window**: an order in flight at the cutoff is honored if payment
+  completes within `orders.payment_grace_minutes`
+
+### Newsletter opt-in
+
+Set `newsletter.enabled` with your Listmonk API URL and list ID. The checkout
+form shows a checkbox (**unchecked by default** — cleanest consent); checked
+subscribers are added to Listmonk with *pending* status, so your existing
+double-opt-in flow confirms them.
+
+## Security model
+
+- Availability endpoint: read-only, no PII, CORS-locked, rate-limited,
+  cache-friendly — safe to expose
+- All money math (totals, fees, minimums) computed server-side; the client
+  never sets prices
+- Webhook: HMAC-SHA256 signature verification + idempotent processing
+  (replays are no-ops)
+- Secrets in environment variables only; policy config contains no secrets
+- Admin: password login, HttpOnly/Secure/SameSite cookie, optional
+  Tailscale-only binding
+
+## Development
+
+```bash
+uv sync --group dev
+uv run python -m pytest          # full suite (unit + API integration)
+uv run ruff check .              # lint
+uv run ruff format .             # format
+```
+
+Tests use `httpx.MockTransport` for the Square rail and FastAPI's
+`TestClient` — no network access, fully deterministic.
+
+## Roadmap
+
+- [ ] `publish` command: generate drops from a schedule source with notice rules
+- [ ] Delivery fulfillment (v1.5): addresses, zones, tiered fees
+- [ ] Storage adapter interface (Postgres)
+- [ ] Additional rails (Stripe, manual Venmo)
+- [ ] Confirmation emails (SMTP2GO)
+- [ ] Extraction to a standalone open-source repository
+
+## License
+
+MIT

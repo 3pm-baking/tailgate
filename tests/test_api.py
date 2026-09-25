@@ -1,0 +1,315 @@
+"""API integration tests via FastAPI TestClient.
+
+The Square rail is injected with an ``httpx.MockTransport`` (no network).
+Covers: availability, order creation, honeypot, rate limiting, webhook
+signature verification + idempotency, cancellation, and the owner console.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+
+from tailgate.api.app import create_app
+
+from .conftest import (
+    NOW,
+    make_drop,
+    make_square_webhook_body,
+    square_signature,
+)
+
+
+@pytest.fixture()
+def app(config, square_rail, monkeypatch):
+    """App instance with the Square rail's HTTP transport mocked."""
+    import tailgate.api.app as app_module
+
+    def fake_build_rails(cfg):
+        from tailgate.rails.cash import CashRail
+
+        return {"square": square_rail, "cash": CashRail()}
+
+    monkeypatch.setattr(app_module, "build_rails", fake_build_rails)
+    return create_app(config=config)
+
+
+@pytest.fixture()
+def client(app) -> TestClient:
+    return TestClient(app)
+
+
+@pytest.fixture()
+def seeded_storage(config, storage):
+    """Seed an open drop into the storage the app uses."""
+    storage.upsert_drop(make_drop("d1", pickup_cutoff=NOW + timedelta(days=2)))
+    return storage
+
+
+ORDER_BODY = {
+    "drop_id": "d1",
+    "fulfillment_type": "pickup",
+    "pickup_point": "west-asheville",
+    "lines": [{"item": "cheesecake", "unit": "slice", "quantity": 2}],
+    "name": "Jane Doe",
+    "contact": "jane@example.com",
+    "newsletter": False,
+}
+
+
+class TestHealth:
+    def test_health_ok(self, client: TestClient) -> None:
+        response = client.get("/health")
+        assert response.status_code == 200
+        assert response.json()["status"] == "ok"
+
+
+class TestAvailability:
+    def test_public_availability(self, client: TestClient, seeded_storage) -> None:
+        response = client.get("/api/v1/availability")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["drops"][0]["drop_id"] == "d1"
+        item = data["drops"][0]["items"][0]
+        assert item["remaining"] == 6
+        assert item["units"][0]["price"] == "6.00"
+
+    def test_cors_origin_set(self, client: TestClient, seeded_storage) -> None:
+        response = client.get(
+            "/api/v1/availability", headers={"Origin": "https://shop.example.com"}
+        )
+        assert response.headers.get("access-control-allow-origin") == "https://shop.example.com"
+
+    def test_other_origins_not_allowed(self, client: TestClient, seeded_storage) -> None:
+        response = client.get(
+            "/api/v1/availability", headers={"Origin": "https://evil.example.com"}
+        )
+        assert "access-control-allow-origin" not in response.headers
+
+
+class TestCreateOrder:
+    def test_create_order_success(self, client: TestClient, seeded_storage) -> None:
+        response = client.post("/api/v1/orders", json=ORDER_BODY)
+        assert response.status_code == 201
+        data = response.json()
+        assert data["redirect_url"] == "https://square.link/u/TESTCHECKOUT"
+        assert data["total_cents"] == 1200
+        assert "status_token" in data
+        # order persisted
+        assert seeded_storage.get_order(data["order_ref"]) is not None
+
+    def test_honeypot_fakes_success_without_storing(
+        self, client: TestClient, seeded_storage
+    ) -> None:
+        body = {**ORDER_BODY, "website": "spam-bot-fill"}
+        response = client.post("/api/v1/orders", json=body)
+        assert response.status_code == 200  # pretend success
+        assert len(seeded_storage.list_orders()) == 0  # nothing stored
+
+    def test_validation_error_returns_reason(self, client: TestClient, seeded_storage) -> None:
+        body = {**ORDER_BODY, "lines": [{"item": "ghost", "unit": "slice", "quantity": 1}]}
+        response = client.post("/api/v1/orders", json=body)
+        assert response.status_code == 400
+        assert response.json()["error"] == "unknown_item"
+
+    def test_past_cutoff_returns_409(self, client: TestClient, storage) -> None:
+        storage.upsert_drop(make_drop("d1", pickup_cutoff=NOW))  # already past
+        response = client.post("/api/v1/orders", json=ORDER_BODY)
+        assert response.status_code == 409
+        assert response.json()["error"] == "past_cutoff"
+
+    def test_rate_limited(self, client: TestClient, seeded_storage) -> None:
+        for _ in range(30):
+            client.get("/api/v1/availability")  # exhaust the per-minute window
+        response = client.get("/api/v1/availability")
+        assert response.status_code == 429
+
+
+class TestOrderStatus:
+    def test_status_with_valid_token(self, client: TestClient, seeded_storage) -> None:
+        created = client.post("/api/v1/orders", json=ORDER_BODY).json()
+        response = client.get(
+            f"/api/v1/orders/{created['order_ref']}", params={"token": created["status_token"]}
+        )
+        assert response.status_code == 200
+        assert response.json()["status"] == "pending"
+        assert response.json()["cancellable"] is True
+
+    def test_status_with_bad_token_forbidden(self, client: TestClient, seeded_storage) -> None:
+        created = client.post("/api/v1/orders", json=ORDER_BODY).json()
+        response = client.get(f"/api/v1/orders/{created['order_ref']}", params={"token": "forged"})
+        assert response.status_code == 403
+
+
+class TestWebhook:
+    def test_valid_signature_marks_paid(self, client: TestClient, seeded_storage) -> None:
+        created = client.post("/api/v1/orders", json=ORDER_BODY).json()
+        order_ref = created["order_ref"]
+        body = make_square_webhook_body(order_ref)
+        url = "http://testserver/webhooks/square"
+        sig = square_signature(body, "test-signature-key", url)
+        response = client.post(
+            "/webhooks/square",
+            content=body,
+            headers={
+                "content-type": "application/json",
+                "x-square-hmacsha256-signature": sig,
+            },
+        )
+        assert response.status_code == 200
+        assert response.json()["handled"] is True
+        order = seeded_storage.get_order(order_ref)
+        assert order.status.value == "paid"
+
+    def test_bad_signature_rejected(self, client: TestClient, seeded_storage) -> None:
+        created = client.post("/api/v1/orders", json=ORDER_BODY).json()
+        body = make_square_webhook_body(created["order_ref"])
+        response = client.post(
+            "/webhooks/square",
+            content=body,
+            headers={"x-square-hmacsha256-signature": "bogus"},
+        )
+        assert response.status_code == 401
+
+    def test_replayed_webhook_idempotent(self, client: TestClient, seeded_storage) -> None:
+        created = client.post("/api/v1/orders", json=ORDER_BODY).json()
+        order_ref = created["order_ref"]
+        body = make_square_webhook_body(order_ref)
+        url = "http://testserver/webhooks/square"
+        sig = square_signature(body, "test-signature-key", url)
+        headers = {"x-square-hmacsha256-signature": sig}
+        client.post("/webhooks/square", content=body, headers=headers)
+        first = seeded_storage.get_order(order_ref)
+        client.post("/webhooks/square", content=body, headers=headers)  # replay
+        second = seeded_storage.get_order(order_ref)
+        assert first.paid_at == second.paid_at  # idempotent
+
+
+class TestCancellation:
+    def test_self_service_cancel(self, client: TestClient, seeded_storage) -> None:
+        created = client.post("/api/v1/orders", json=ORDER_BODY).json()
+        response = client.post(
+            f"/api/v1/orders/{created['order_ref']}/cancel",
+            json={"token": created["status_token"]},
+        )
+        assert response.status_code == 200
+        assert response.json()["status"] == "canceled"
+        assert seeded_storage.committed_units("d1") == {}  # capacity released
+
+    def test_cancel_with_bad_token(self, client: TestClient, seeded_storage) -> None:
+        created = client.post("/api/v1/orders", json=ORDER_BODY).json()
+        response = client.post(
+            f"/api/v1/orders/{created['order_ref']}/cancel", json={"token": "forged"}
+        )
+        assert response.status_code == 400
+        assert response.json()["error"] == "bad_token"
+
+
+class TestAdminConsole:
+    def test_orders_requires_auth(self, client: TestClient) -> None:
+        response = client.get("/admin/orders")
+        assert response.status_code == 401
+
+    def test_login_wrong_password(self, client: TestClient) -> None:
+        response = client.post("/admin/login", data={"password": "wrong"})
+        assert response.status_code == 401
+
+    def test_login_success_sets_cookie(self, client: TestClient) -> None:
+        response = client.post(
+            "/admin/login", data={"password": "test-password"}, follow_redirects=False
+        )
+        assert response.status_code == 303
+        assert "tg_session" in response.cookies
+
+    def test_orders_page_after_login(self, client: TestClient, seeded_storage) -> None:
+        client.post("/api/v1/orders", json=ORDER_BODY)
+        client.post("/admin/login", data={"password": "test-password"})
+        response = client.get("/admin/orders")
+        assert response.status_code == 200
+        assert "Jane Doe" in response.text or "cheesecake" in response.text
+
+    def test_fulfill_after_login(self, client: TestClient, seeded_storage) -> None:
+        created = client.post("/api/v1/orders", json=ORDER_BODY).json()
+        order_ref = created["order_ref"]
+        body = make_square_webhook_body(order_ref)
+        url = "http://testserver/webhooks/square"
+        client.post(
+            "/webhooks/square",
+            content=body,
+            headers={
+                "x-square-hmacsha256-signature": square_signature(body, "test-signature-key", url)
+            },
+        )
+        client.post("/admin/login", data={"password": "test-password"})
+        response = client.post(f"/admin/orders/{order_ref}/fulfill")  # follows redirect
+        assert response.status_code == 200  # lands back on the orders page
+        assert seeded_storage.get_order(order_ref).status.value == "fulfilled"
+
+    def test_upsert_drop_after_login(self, client: TestClient, storage) -> None:
+        client.post("/admin/login", data={"password": "test-password"})
+        drop = make_drop("d-new", pickup_cutoff=NOW + timedelta(days=3))
+        response = client.post("/admin/drops", json=drop.model_dump(mode="json"))
+        assert response.status_code == 200
+        assert storage.get_drop("d-new") is not None
+
+    def test_upsert_drop_requires_auth(self, client: TestClient) -> None:
+        drop = make_drop("d-x", pickup_cutoff=NOW + timedelta(days=3))
+        response = client.post("/admin/drops", json=drop.model_dump(mode="json"))
+        assert response.status_code == 401
+
+
+class TestHostedForm:
+    def test_form_page_renders(self, client: TestClient, seeded_storage) -> None:
+        response = client.get("/")
+        assert response.status_code == 200
+        assert "Pre-Order" in response.text
+        assert "Cheesecake" in response.text
+
+    def test_form_submit_redirects_to_square(self, client: TestClient, seeded_storage) -> None:
+        response = client.post(
+            "/submit",
+            data={
+                "drop_id": "d1",
+                "fulfillment_type": "pickup",
+                "pickup_point": "west-asheville",
+                "qty:cheesecake:slice": "2",
+                "name": "Jane",
+                "contact": "jane@example.com",
+            },
+            follow_redirects=False,
+        )
+        assert response.status_code == 303
+        assert response.headers["location"] == "https://square.link/u/TESTCHECKOUT"
+
+    def test_form_honeypot_redirects_home(self, client: TestClient, seeded_storage) -> None:
+        response = client.post(
+            "/submit",
+            data={
+                "drop_id": "d1",
+                "fulfillment_type": "pickup",
+                "pickup_point": "west-asheville",
+                "qty:cheesecake:slice": "2",
+                "name": "Bot",
+                "contact": "bot@spam.com",
+                "website": "http://spam.example.com",
+            },
+            follow_redirects=False,
+        )
+        assert response.status_code == 303
+        assert response.headers["location"] == "/"
+        assert len(seeded_storage.list_orders()) == 0
+
+    def test_status_page_with_token(self, client: TestClient, seeded_storage) -> None:
+        created = client.post("/api/v1/orders", json=ORDER_BODY).json()
+        response = client.get(
+            f"/order/{created['order_ref']}", params={"token": created["status_token"]}
+        )
+        assert response.status_code == 200
+        assert created["order_ref"] in response.text
+
+    def test_status_page_bad_token(self, client: TestClient, seeded_storage) -> None:
+        created = client.post("/api/v1/orders", json=ORDER_BODY).json()
+        response = client.get(f"/order/{created['order_ref']}", params={"token": "forged"})
+        assert response.status_code == 401

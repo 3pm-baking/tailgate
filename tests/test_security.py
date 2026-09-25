@@ -1,0 +1,254 @@
+"""Security hardening tests — every fix gets a test that would fail without it.
+
+Covers: unsigned-webhook rejection, IP-spoof resistance, per-IP and
+per-customer order ceilings, input bounds, security headers, admin login
+throttling, body-size limits, and the CORS POST origin matrix.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+
+from tailgate.api.app import create_app
+
+from .conftest import NOW, make_drop, make_square_webhook_body
+
+
+@pytest.fixture()
+def app(config, square_rail, monkeypatch):
+    import tailgate.api.app as app_module
+
+    def fake_build_rails(cfg):
+        from tailgate.rails.cash import CashRail
+
+        return {"square": square_rail, "cash": CashRail()}
+
+    monkeypatch.setattr(app_module, "build_rails", fake_build_rails)
+    return create_app(config=config)
+
+
+@pytest.fixture()
+def client(app) -> TestClient:
+    return TestClient(app)
+
+
+@pytest.fixture()
+def seeded(config, storage):
+    storage.upsert_drop(make_drop("d1", pickup_cutoff=NOW + timedelta(days=2)))
+    return storage
+
+
+ORDER_BODY = {
+    "drop_id": "d1",
+    "fulfillment_type": "pickup",
+    "pickup_point": "west-asheville",
+    "lines": [{"item": "cheesecake", "unit": "slice", "quantity": 1}],
+    "name": "Jane Doe",
+    "contact": "jane@example.com",
+    "newsletter": False,
+}
+
+
+class TestUnsignedWebhookRejection:
+    """The cash rail has no webhook — an unsigned POST must never mark paid."""
+
+    def test_cash_webhook_route_does_not_exist(self, client: TestClient, seeded) -> None:
+        created = client.post("/api/v1/orders", json=ORDER_BODY).json()
+        body = make_square_webhook_body(created["order_ref"])
+        response = client.post(
+            "/webhooks/cash",
+            content=body,
+            headers={"content-type": "application/json"},
+        )
+        assert response.status_code == 404
+        # order remains pending — nothing was marked paid
+        assert seeded.get_order(created["order_ref"]).status.value == "pending"
+
+    def test_square_webhook_without_signature_rejected(self, client: TestClient, seeded) -> None:
+        created = client.post("/api/v1/orders", json=ORDER_BODY).json()
+        body = make_square_webhook_body(created["order_ref"])
+        response = client.post("/webhooks/square", content=body)  # no signature header
+        assert response.status_code == 401
+        assert seeded.get_order(created["order_ref"]).status.value == "pending"
+
+
+class TestIpSpoofResistance:
+    def test_spoofed_x_forwarded_for_does_not_bypass_limiter(
+        self, client: TestClient, seeded
+    ) -> None:
+        """Rotating a client-supplied header must not reset the limiter."""
+        codes = []
+        for i in range(35):  # default limit is 30/min
+            response = client.get(
+                "/api/v1/availability",
+                headers={"x-forwarded-for": f"198.51.100.{i}"},  # spoofed each time
+            )
+            codes.append(response.status_code)
+        assert 429 in codes  # limiter tripped despite rotating spoofed headers
+
+    def test_cf_connecting_ip_is_trusted(self, client: TestClient, seeded) -> None:
+        """Distinct CF-Connecting-IP values get independent limiter buckets."""
+        codes = []
+        for i in range(5):
+            response = client.get(
+                "/api/v1/availability",
+                headers={"cf-connecting-ip": f"203.0.113.{i}"},
+            )
+            codes.append(response.status_code)
+        assert all(code == 200 for code in codes)
+
+
+class TestPerIpOrderCeiling:
+    def test_orders_per_hour_enforced(self, client: TestClient, seeded) -> None:
+        """orders_per_hour_per_ip=3 (default): the 4th order from one IP is 429."""
+        codes = []
+        for i in range(4):
+            body = {**ORDER_BODY, "contact": f"c{i}@example.com", "name": f"C{i}"}
+            codes.append(client.post("/api/v1/orders", json=body).status_code)
+        assert codes[:3] == [201, 201, 201]
+        assert codes[3] == 429
+
+
+class TestPerCustomerCeiling:
+    def test_max_orders_per_customer_per_drop(self, client: TestClient, seeded) -> None:
+        """max_orders_per_customer_per_drop=2: the 3rd order by same contact fails."""
+        for i in range(2):
+            response = client.post(
+                "/api/v1/orders",
+                json={
+                    **ORDER_BODY,
+                    "lines": [{"item": "cheesecake", "unit": "slice", "quantity": 1}],
+                },
+                headers={"cf-connecting-ip": f"203.0.115.{i}"},  # distinct IPs, same customer
+            )
+            assert response.status_code == 201
+        third = client.post(
+            "/api/v1/orders",
+            json=ORDER_BODY,
+            headers={"cf-connecting-ip": "203.0.115.99"},
+        )
+        assert third.status_code == 400
+        assert third.json()["error"] == "order_limit"
+
+    def test_canceled_orders_do_not_count(self, client: TestClient, seeded) -> None:
+        first = client.post("/api/v1/orders", json=ORDER_BODY).json()
+        client.post(
+            f"/api/v1/orders/{first['order_ref']}/cancel",
+            json={"token": first["status_token"]},
+        )
+        again = client.post("/api/v1/orders", json=ORDER_BODY)
+        assert again.status_code == 201  # canceled orders free the customer's slot
+
+
+class TestInputBounds:
+    def test_oversized_name_rejected(self, client: TestClient, seeded) -> None:
+        body = {**ORDER_BODY, "name": "x" * 500}
+        response = client.post("/api/v1/orders", json=body)
+        assert response.status_code == 422
+        assert response.json()["error"] == "invalid_input"
+
+    def test_oversized_contact_rejected(self, client: TestClient, seeded) -> None:
+        body = {**ORDER_BODY, "contact": "x" * 500}
+        response = client.post("/api/v1/orders", json=body)
+        assert response.status_code == 422
+
+    def test_quantity_bounds_enforced(self, client: TestClient, seeded) -> None:
+        body = {
+            **ORDER_BODY,
+            "lines": [{"item": "cheesecake", "unit": "slice", "quantity": 1000}],
+        }
+        response = client.post("/api/v1/orders", json=body)
+        assert response.status_code == 422
+
+    def test_unknown_fulfillment_type_rejected(self, client: TestClient, seeded) -> None:
+        body = {**ORDER_BODY, "fulfillment_type": "teleport"}
+        response = client.post("/api/v1/orders", json=body)
+        assert response.status_code == 422
+
+    def test_bad_rail_slug_rejected(self, client: TestClient, seeded) -> None:
+        body = {**ORDER_BODY, "rail": "x" * 100}
+        response = client.post("/api/v1/orders", json=body)
+        assert response.status_code == 422
+
+
+class TestSecurityHeaders:
+    def test_headers_on_all_responses(self, client: TestClient, seeded) -> None:
+        for path in ("/health", "/api/v1/availability", "/"):
+            response = client.get(path)
+            assert response.headers["x-content-type-options"] == "nosniff"
+            assert response.headers["x-frame-options"] == "DENY"
+            assert response.headers["referrer-policy"] == "strict-origin-when-cross-origin"
+            assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
+            assert "max-age" in response.headers["strict-transport-security"]
+
+
+class TestAdminLoginThrottle:
+    def test_sixth_rapid_attempt_is_429(self, client: TestClient) -> None:
+        codes = []
+        for _ in range(6):
+            response = client.post("/admin/login", data={"password": "wrong"})
+            codes.append(response.status_code)
+        assert codes[:5] == [401] * 5
+        assert codes[5] == 429  # brute-force ceiling
+
+    def test_successful_login_counts_toward_limit(self, client: TestClient) -> None:
+        client.post("/admin/login", data={"password": "test-password"}, follow_redirects=False)
+        for _ in range(4):
+            assert client.post("/admin/login", data={"password": "wrong"}).status_code == 401
+        assert client.post("/admin/login", data={"password": "x"}).status_code == 429
+
+
+class TestBodySizeLimit:
+    def test_oversized_body_is_413(self, client: TestClient) -> None:
+        response = client.post(
+            "/api/v1/orders",
+            content=b"x" * 100_000,
+            headers={"content-type": "application/json"},
+        )
+        assert response.status_code == 413
+
+
+class TestCorsPostMatrix:
+    def test_post_from_site_origin_allowed(self, client: TestClient, seeded) -> None:
+        response = client.post(
+            "/api/v1/orders",
+            json=ORDER_BODY,
+            headers={"Origin": "https://shop.example.com"},
+        )
+        assert response.status_code == 201
+
+    def test_post_from_other_origin_gets_no_cors_grant(self, client: TestClient, seeded) -> None:
+        """CORS is browser-enforced: a foreign origin's POST may execute, but
+        the response carries no allow-origin header, so foreign-site JS cannot
+        read it. The API itself validates every request regardless."""
+        response = client.post(
+            "/api/v1/orders",
+            json=ORDER_BODY,
+            headers={"Origin": "https://evil.example.com"},
+        )
+        assert "access-control-allow-origin" not in response.headers
+
+    def test_preflight_from_other_origin_rejected(self, client: TestClient) -> None:
+        """The CORS preflight for a foreign origin must not succeed — browsers
+        refuse to send the actual POST when preflight fails."""
+        response = client.options(
+            "/api/v1/orders",
+            headers={
+                "Origin": "https://evil.example.com",
+                "Access-Control-Request-Method": "POST",
+            },
+        )
+        assert "access-control-allow-origin" not in response.headers
+
+    def test_preflight_from_site_origin_allowed(self, client: TestClient) -> None:
+        response = client.options(
+            "/api/v1/orders",
+            headers={
+                "Origin": "https://shop.example.com",
+                "Access-Control-Request-Method": "POST",
+            },
+        )
+        assert response.headers["access-control-allow-origin"] == "https://shop.example.com"

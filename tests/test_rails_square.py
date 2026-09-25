@@ -1,0 +1,169 @@
+"""Square rail tests — mocked HTTP via httpx.MockTransport (no network)."""
+
+from __future__ import annotations
+
+import httpx2 as httpx
+import pytest
+
+from tailgate.models import OrderLine, OrderStatus
+from tailgate.rails import RailError
+from tailgate.rails.square import SquareRail
+
+from .conftest import (
+    make_order,
+    make_square_webhook_body,
+    square_signature,
+)
+
+
+def completed_payload(order_id: str, payment_id: str = "PAY1") -> dict:
+    import json
+
+    return json.loads(make_square_webhook_body(order_id, "COMPLETED", payment_id))
+
+
+class TestCreatePayment:
+    async def test_returns_checkout_url(self, square_rail: SquareRail) -> None:
+        result = await square_rail.create_payment(make_order())
+        assert result.redirect_url == "https://square.link/u/TESTCHECKOUT"
+        assert result.rail == "square"
+
+    async def test_line_items_mirror_order(self, square_rail, square_transport) -> None:
+        order = make_order().model_copy(
+            update={
+                "lines": (
+                    OrderLine(
+                        item_slug="cheesecake", unit_name="slice", quantity=2, unit_price_cents=600
+                    ),
+                ),
+                "fee_cents": 500,
+            }
+        )
+        await square_rail.create_payment(order)
+        request = square_transport.calls[0]
+        body = json_loads(request.content)
+        items = body["order"]["line_items"]
+        assert len(items) == 2  # order line + delivery fee
+        assert items[0]["quantity"] == "2"
+        assert items[0]["base_price_money"]["amount"] == 600
+        assert items[1]["name"] == "Delivery fee"
+        assert body["order"]["reference_id"] == order.id
+
+    async def test_idempotency_key_stable_per_order(self, square_rail, square_transport) -> None:
+        order = make_order()
+        await square_rail.create_payment(order)
+        await square_rail.create_payment(order)
+        k1 = json_loads(square_transport.calls[0].content)["idempotency_key"]
+        k2 = json_loads(square_transport.calls[1].content)["idempotency_key"]
+        assert k1 == k2  # same order -> same idempotency key
+
+    async def test_api_error_raises_rail_error(self, config) -> None:
+        def failing_handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(400, json={"errors": [{"detail": "bad request"}]})
+
+        rail = SquareRail(
+            access_token="tok",
+            location_id="L1",
+            client=httpx.AsyncClient(
+                transport=httpx.MockTransport(failing_handler),
+                base_url="https://connect.squareupsandbox.com",
+            ),
+        )
+        with pytest.raises(RailError, match="create_payment failed"):
+            await rail.create_payment(make_order())
+
+    async def test_missing_token_raises(self, config) -> None:
+        rail = SquareRail(access_token=None, location_id="L1")
+        with pytest.raises(RailError, match="access_token"):
+            await rail.create_payment(make_order())
+
+
+class TestConfirm:
+    async def test_completed_marks_paid(self, square_rail) -> None:
+        order = make_order()
+        updated = await square_rail.confirm(completed_payload(order.id), order)
+        assert updated.status is OrderStatus.PAID
+        assert updated.paid_at is not None
+
+    async def test_non_completed_leaves_untouched(self, square_rail) -> None:
+        order = make_order()
+        payload = completed_payload(order.id)
+        payload["data"]["object"]["payment"]["status"] = "PENDING"
+        updated = await square_rail.confirm(payload, order)
+        assert updated.status is OrderStatus.PENDING
+
+    async def test_idempotent_replay(self, square_rail) -> None:
+        order = make_order()
+        paid = await square_rail.confirm(completed_payload(order.id), order)
+        again = await square_rail.confirm(completed_payload(order.id), paid)
+        assert again.status is OrderStatus.PAID
+        assert again.paid_at == paid.paid_at
+
+    async def test_payment_id_mismatch_raises(self, square_rail) -> None:
+        order = make_order().model_copy(update={"rail_ref": "OTHER"})
+        with pytest.raises(RailError, match="mismatch"):
+            await square_rail.confirm(completed_payload(order.id, payment_id="PAY1"), order)
+
+
+class TestRefund:
+    async def test_refund_returns_reference(self, square_rail, square_transport) -> None:
+        order = make_order().model_copy(
+            update={"status": OrderStatus.PAID, "rail_ref": "PAY1", "total_cents": 1200}
+        )
+        ref = await square_rail.refund(order)
+        assert ref == "R123"
+        body = json_loads(square_transport.calls[0].content)
+        assert body["payment_id"] is None or body["payment_id"] == order.rail_ref
+        assert body["amount_money"]["amount"] == order.total_with_fee_cents
+
+    async def test_refund_failure_raises(self, config) -> None:
+        def failing(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(400, json={"errors": [{"detail": "already refunded"}]})
+
+        rail = SquareRail(
+            access_token="tok",
+            location_id="L1",
+            client=httpx.AsyncClient(
+                transport=httpx.MockTransport(failing),
+                base_url="https://connect.squareupsandbox.com",
+            ),
+        )
+        order = make_order().model_copy(update={"status": OrderStatus.PAID, "rail_ref": "PAY1"})
+        with pytest.raises(RailError, match="refund failed"):
+            await rail.refund(order)
+
+
+class TestWebhookSignature:
+    def test_valid_signature(self, config) -> None:
+        rail = SquareRail(
+            access_token="t", location_id="L", webhook_signature_key="test-signature-key"
+        )
+        body = make_square_webhook_body("o1")
+        url = "https://preorder.example.com/webhooks/square"
+        sig = square_signature(body, "test-signature-key", url)
+        assert rail.verify_webhook_signature(body=body, signature=sig, url=url) is True
+
+    def test_invalid_signature_rejected(self, config) -> None:
+        rail = SquareRail(
+            access_token="t", location_id="L", webhook_signature_key="test-signature-key"
+        )
+        body = make_square_webhook_body("o1")
+        assert (
+            rail.verify_webhook_signature(
+                body=body, signature="bogus", url="https://preorder.example.com/webhooks/square"
+            )
+            is False
+        )
+
+    def test_missing_key_raises(self) -> None:
+        rail = SquareRail(access_token="t", location_id="L", webhook_signature_key=None)
+        with pytest.raises(RailError, match="not configured"):
+            rail.verify_webhook_signature(body=b"x", signature="s", url="u")
+
+
+# helpers
+import json  # noqa: E402
+
+
+def json_loads(raw: bytes) -> dict:
+    return json.loads(raw)

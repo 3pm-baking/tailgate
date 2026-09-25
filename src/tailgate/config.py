@@ -1,0 +1,130 @@
+"""Versioned configuration schema.
+
+Policy config (slow-changing) is YAML; mutable state (drops, orders) lives in
+storage. The schema is versioned: unknown versions fail loudly.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import yaml
+from pydantic import BaseModel, ConfigDict
+
+SCHEMA_VERSION = 1
+
+
+class RateLimitConfig(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    requests_per_minute: int = 30
+    orders_per_hour_per_ip: int = 3
+
+
+class SpamConfig(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    honeypot_field: str = "website"  # hidden field; bots fill it, humans don't
+    turnstile_enabled: bool = False
+    turnstile_secret: str | None = None
+
+
+class OrdersConfig(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    max_items_per_order: int = 12
+    max_orders_per_customer_per_drop: int = 2
+    payment_grace_minutes: int = 10  # in-flight payment window past cutoff
+
+
+class SquareRailConfig(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    enabled: bool = True
+    access_token: str | None = None  # from env in production; config for dev
+    location_id: str | None = None
+    environment: str = "production"  # or "sandbox"
+    api_version: str = "2026-08-19"  # pinned Square-Version
+    webhook_signature_key: str | None = None
+
+
+class CashRailConfig(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    enabled: bool = False  # built but off — the ghost rule
+
+
+class RailsConfig(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    square: SquareRailConfig = SquareRailConfig()
+    cash: CashRailConfig = CashRailConfig()
+
+
+class CancellationConfig(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    self_service: bool = True
+    deadline: str = "at_cutoff"  # "at_cutoff" | "hours_before_pickup:N"
+
+
+class NewsletterConfig(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    enabled: bool = False
+    api_url: str | None = None  # e.g. http://localhost:9000 (Listmonk)
+    api_token: str | None = None
+    list_id: int | None = None
+    default_checked: bool = False
+
+
+class AdminConfig(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    password: str | None = None  # required for admin routes
+    session_secret: str | None = None
+    tailscale_only: bool = False  # bind admin to local interface only
+
+
+class ServerConfig(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    rate_limit: RateLimitConfig = RateLimitConfig()
+    spam: SpamConfig = SpamConfig()
+    admin: AdminConfig = AdminConfig()
+    base_url: str = ""  # public URL of this service, e.g. https://preorder.example.com
+    site_origin: str = ""  # allowed CORS origin, e.g. https://example.com
+    db_path: str = "tailgate.db"
+    publish_window_days: int = 14  # rolling window for drop generation
+
+
+class TailgateConfig(BaseModel):
+    """Top-level configuration. ``schema_version`` must match SCHEMA_VERSION."""
+
+    model_config = ConfigDict(frozen=True)
+
+    schema_version: int = SCHEMA_VERSION
+    server: ServerConfig = ServerConfig()
+    orders: OrdersConfig = OrdersConfig()
+    rails: RailsConfig = RailsConfig()
+    cancellation: CancellationConfig = CancellationConfig()
+    newsletter: NewsletterConfig = NewsletterConfig()
+
+
+class ConfigError(ValueError):
+    pass
+
+
+def load_config(path: Path | None = None, data: dict[str, Any] | None = None) -> TailgateConfig:
+    """Load config from a YAML file or a dict. Unknown schema versions fail loudly."""
+    if data is None:
+        if path is None:
+            return TailgateConfig()
+        data = yaml.safe_load(path.read_text()) or {}
+    version = data.get("schema_version", SCHEMA_VERSION)
+    if version != SCHEMA_VERSION:
+        raise ConfigError(
+            f"unsupported config schema_version {version!r} (expected {SCHEMA_VERSION})"
+        )
+    return TailgateConfig.model_validate(data)

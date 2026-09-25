@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Example Bakery — fixture static site</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 640px; margin: 2rem auto; }
+    .tg-badge { border: 1px solid #ccc; border-radius: 6px; padding: 0 6px; font-size: 0.8rem; }
+    .tg-badge--closed { background: #f3e8e8; }
+    .tg-item--sold-out { opacity: 0.45; }
+    .tg-icon { width: 12px; height: 12px; fill: currentColor; vertical-align: -1px; }
+    .tg-chip { display: block; border: 1px solid #7a4a2b; border-radius: 8px; padding: 6px 10px; margin-bottom: 1rem; }
+    .tg-unavailable { color: #777; }
+  </style>
+</head>
+<body>
+  <h1>Fresh from the oven</h1>
+  <!-- The widget mounts here; window.TAILGATE_API_BASE is substituted by the test fixture. -->
+  <div id="tailgate-widget"></div>
+  <script>window.TAILGATE_API_BASE = "__API_BASE__";</script>
+  <script src="widget.js"></script>
+</body>
+</html>

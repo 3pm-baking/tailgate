@@ -1,0 +1,344 @@
+"""FastAPI application — thin routes over the service layer.
+
+Route trees are separated: public (customer), admin (owner console), and the
+rail webhook. The API is the only bridge to external front-ends.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import time
+from collections import defaultdict, deque
+from datetime import UTC, datetime
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.templating import Jinja2Templates
+from pydantic import ValidationError
+
+from ..rails import RailError
+from ..rails.cash import CashRail
+from ..rails.square import SquareRail
+from ..service import OrderError, TailgateService
+from ..storage.sqlite import SQLiteStorage
+from .schemas import CreateOrderRequest
+
+TEMPLATES_DIR = Path(__file__).parent.parent / "templates"
+
+
+def build_rails(config):
+    rails = {}
+    sq = config.rails.square
+    if sq.enabled and sq.access_token and sq.location_id:
+        rails["square"] = SquareRail(
+            access_token=sq.access_token,
+            location_id=sq.location_id,
+            api_version=sq.api_version,
+            environment=sq.environment,
+            webhook_signature_key=sq.webhook_signature_key,
+        )
+    rails["cash"] = CashRail()
+    return rails
+
+
+def _build_newsletter(cfg):
+    from ..newsletter import NewsletterClient
+
+    if not cfg.newsletter.enabled:
+        return None
+    return NewsletterClient(cfg.newsletter)
+
+
+class RateLimiter:
+    """In-memory sliding-window limiter, per key (IP)."""
+
+    def __init__(self, limit: int, window_seconds: float = 60.0) -> None:
+        self.limit = limit
+        self.window = window_seconds
+        self._hits: dict[str, deque[float]] = defaultdict(deque)
+
+    def allow(self, key: str) -> bool:
+        now = time.monotonic()
+        hits = self._hits[key]
+        while hits and now - hits[0] > self.window:
+            hits.popleft()
+        if len(hits) >= self.limit:
+            return False
+        hits.append(now)
+        return True
+
+
+# Body size ceiling for API requests (orders are small JSON; 64KB is generous)
+MAX_BODY_BYTES = 65_536
+
+
+def create_app(config_path=None, config=None) -> FastAPI:
+    if config is not None:
+        cfg = config
+    else:
+        from ..main import load_runtime_config
+
+        env_path = os.environ.get("TAILGATE_CONFIG")
+        cfg = load_runtime_config(Path(env_path) if env_path else config_path)
+    storage = SQLiteStorage(cfg.server.db_path)
+    storage.migrate()
+    service_instance = TailgateService(
+        cfg, storage, build_rails(cfg), newsletter=_build_newsletter(cfg)
+    )
+    limiter = RateLimiter(cfg.server.rate_limit.requests_per_minute)
+    order_limiter = RateLimiter(cfg.server.rate_limit.orders_per_hour_per_ip, window_seconds=3600)
+
+    if not cfg.server.admin.password or not cfg.server.admin.session_secret:
+        logging.getLogger("tailgate").warning(
+            "admin.password or admin.session_secret is not configured — "
+            "admin login is disabled and status tokens use an ephemeral secret. "
+            "Set both before going live."
+        )
+
+    app = FastAPI(title="tailgate", version="0.1.0", docs_url=None, redoc_url=None)
+    app.state.tailgate_service = service_instance  # test/introspection hook
+    templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+
+    if cfg.server.site_origin:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=[cfg.server.site_origin],
+            allow_methods=["GET", "POST"],  # site JS creates orders + cancels cross-origin
+            allow_headers=["*"],
+        )
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        if (
+            request.headers.get("content-length")
+            and int(request.headers["content-length"]) > MAX_BODY_BYTES
+        ):
+            return JSONResponse({"detail": "Request body too large"}, status_code=413)
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+            "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+            "connect-src 'self'; frame-ancestors 'none'"
+        )
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+        return response
+
+    def client_ip(request: Request) -> str:
+        # Behind Cloudflare, CF-Connecting-IP is set by the edge and cannot be
+        # spoofed by the client. Never trust client-supplied X-Forwarded-For.
+        cf_ip = request.headers.get("cf-connecting-ip", "").strip()
+        if cf_ip:
+            return cf_ip
+        return request.client.host if request.client else "unknown"
+
+    def guard(request: Request) -> None:
+        if not limiter.allow(client_ip(request)):
+            raise HTTPException(status_code=429, detail="Too many requests")
+
+    # -- public API --------------------------------------------------------
+    @app.get("/health")
+    def health() -> dict:
+        return {"status": "ok", "time": datetime.now(UTC).isoformat()}
+
+    @app.get("/api/v1/availability")
+    def availability(request: Request) -> dict:
+        guard(request)
+        return service_instance.availability()
+
+    @app.post("/api/v1/orders")
+    async def create_order(request: Request) -> JSONResponse:
+        guard(request)
+        if not order_limiter.allow(client_ip(request)):
+            raise HTTPException(status_code=429, detail="Too many orders — try again later")
+        body = await request.json()
+        honeypot = body.get(cfg.server.spam.honeypot_field, "")
+        if honeypot:
+            # bots fill the hidden field; pretend success without storing
+            return JSONResponse({"status": "ok"}, status_code=200)
+        try:
+            spec = CreateOrderRequest.model_validate(body)
+        except ValidationError as exc:
+            return JSONResponse(
+                {
+                    "error": "invalid_input",
+                    "message": "Invalid order request.",
+                    "detail": exc.errors(),
+                },
+                status_code=422,
+            )
+        try:
+            result = await service_instance.create_order(
+                drop_id=spec.drop_id,
+                fulfillment_type=spec.fulfillment_type,
+                pickup_point_slug=spec.pickup_point,
+                lines_spec=[line.model_dump() for line in spec.lines],
+                customer_name=spec.name,
+                customer_contact=spec.contact,
+                newsletter_opt_in=spec.newsletter,
+                rail_slug=spec.rail,
+            )
+        except OrderError as exc:
+            status = 400 if exc.reason != "past_cutoff" else 409
+            return JSONResponse(
+                {"error": exc.reason, "message": exc.message, "remaining": exc.remaining},
+                status_code=status,
+            )
+        order = result.order
+        token = service_instance.status_token(order.id)
+        return JSONResponse(
+            {
+                "order_ref": order.id,
+                "status_token": token,
+                "status_url": f"{cfg.server.base_url}/order/{order.id}?token={token}",
+                "redirect_url": result.payment.redirect_url,
+                "instructions": result.payment.instructions,
+                "total_cents": order.total_with_fee_cents,
+            },
+            status_code=201,
+        )
+
+    @app.get("/api/v1/orders/{order_ref}")
+    def order_status(order_ref: str, token: str, request: Request) -> dict:
+        guard(request)
+        if service_instance.verify_status_token(token) != order_ref:
+            raise HTTPException(status_code=403, detail="Invalid link")
+        order = storage.get_order(order_ref)
+        if order is None:
+            raise HTTPException(status_code=404, detail="Order not found")
+        return {
+            "order_ref": order.id,
+            "status": order.status.value,
+            "lines": [line.model_dump() for line in order.lines],
+            "total_cents": order.total_with_fee_cents,
+            "pickup_point": order.pickup_point_slug,
+            "cancellable": order.status.value in ("pending", "paid"),
+        }
+
+    @app.post("/api/v1/orders/{order_ref}/cancel")
+    async def cancel_order(order_ref: str, request: Request):
+        guard(request)
+        content_type = request.headers.get("content-type", "")
+        if "json" in content_type:
+            body = await request.json()
+        else:  # form post (status-page button)
+            body = dict(await request.form())
+        try:
+            order = await service_instance.cancel_order(order_ref, token=body.get("token"))
+        except OrderError as exc:
+            if "json" in content_type:
+                return JSONResponse({"error": exc.reason, "message": exc.message}, status_code=400)
+            context = status_context(order_ref, body.get("token", ""), {"error": exc.message})
+            if context is None:
+                raise HTTPException(status_code=401, detail="Invalid link") from exc
+            return templates.TemplateResponse(request, "status.html", context, status_code=400)
+        if "json" in content_type:
+            return {"order_ref": order.id, "status": order.status.value}
+        # form post: back to the status page (now showing canceled)
+        return RedirectResponse(f"/order/{order.id}?token={body.get('token', '')}", status_code=303)
+
+    # -- rail webhook ------------------------------------------------------
+    @app.post("/webhooks/{rail_slug}")
+    async def rail_webhook(rail_slug: str, request: Request) -> dict:
+        body = await request.body()
+        rail = service_instance.rails.get(rail_slug)
+        # Only rails with signature verification expose webhooks. Manual rails
+        # (cash) have no webhook — they are confirmed by the owner, so an
+        # unsigned POST must never be able to mark an order paid.
+        if rail is None or not hasattr(rail, "verify_webhook_signature"):
+            raise HTTPException(status_code=404, detail="Unknown rail")
+        signature = request.headers.get("x-square-hmacsha256-signature", "")
+        url = str(request.url)
+        if not rail.verify_webhook_signature(body=body, signature=signature, url=url):
+            raise HTTPException(status_code=401, detail="Bad signature")
+        import json
+
+        payload = json.loads(body)
+        # Square payment.updated carries reference_id = our order id
+        order_ref = payload.get("data", {}).get("object", {}).get("payment", {}).get("reference_id")
+        try:
+            order = await service_instance.handle_webhook(rail_slug, payload, order_ref)
+        except RailError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"handled": order is not None}
+
+    # -- hosted order form (service surface) --------------------------------
+    @app.get("/", response_class=HTMLResponse)
+    async def form_page(request: Request):
+        guard(request)
+        data = service_instance.availability()
+        return templates.TemplateResponse(
+            request,
+            "form.html",
+            {"availability": data, "config": cfg},
+        )
+
+    @app.post("/submit")
+    async def submit_form(request: Request):
+        guard(request)
+        form = await request.form()
+        if form.get(cfg.server.spam.honeypot_field):
+            return RedirectResponse("/", status_code=303)
+        lines_spec = []
+        for key in form:
+            if key.startswith("qty:"):
+                slug, unit = key[4:].split(":", 1)
+                try:
+                    qty = int(form[key])
+                except (TypeError, ValueError):
+                    qty = 0
+                if qty > 0:
+                    lines_spec.append(
+                        {"item": slug, "unit": unit, "quantity": qty, "zone": form.get("zone", "")}
+                    )
+        try:
+            result = await service_instance.create_order(
+                drop_id=form.get("drop_id", ""),
+                fulfillment_type=form.get("fulfillment_type", "pickup"),
+                pickup_point_slug=form.get("pickup_point"),
+                lines_spec=lines_spec,
+                customer_name=form.get("name", ""),
+                customer_contact=form.get("contact", ""),
+                newsletter_opt_in=form.get("newsletter") == "on",
+                rail_slug=form.get("rail"),
+            )
+        except OrderError as exc:
+            data = service_instance.availability()
+            return templates.TemplateResponse(
+                request,
+                "form.html",
+                {"availability": data, "config": cfg, "error": exc.message},
+                status_code=400,
+            )
+        if result.payment.redirect_url:
+            return RedirectResponse(result.payment.redirect_url, status_code=303)
+        token = service_instance.status_token(result.order.id)
+        return RedirectResponse(f"/order/{result.order.id}?token={token}", status_code=303)
+
+    def status_context(order_ref: str, token: str, extra: dict) -> dict | None:
+        """Status-page template context, or None if the token is invalid."""
+        if service_instance.verify_status_token(token) != order_ref:
+            return None
+        order = storage.get_order(order_ref)
+        if order is None:
+            return None
+        return {"order": order, "token": token, "config": cfg, **extra}
+
+    @app.get("/order/{order_ref}", response_class=HTMLResponse)
+    async def status_page(request: Request, order_ref: str, token: str = ""):
+        context = status_context(order_ref, token, {})
+        if context is None:
+            raise HTTPException(status_code=401, detail="Invalid link")
+        return templates.TemplateResponse(request, "status.html", context)
+
+    # -- admin (owner console) ----------------------------------------------
+    from .admin import register_admin_routes
+
+    register_admin_routes(app, cfg, storage, service_instance, templates)
+
+    return app

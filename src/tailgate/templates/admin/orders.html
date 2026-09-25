@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Orders{% endblock %}
+{% block content %}
+<h1>Orders</h1>
+<p>
+  Filter:
+  <a href="/admin/orders">all</a>
+  {% for d in drops %} · <a href="/admin/orders?drop_id={{ d.id }}">{{ d.id }}</a>{% endfor %}
+</p>
+<table>
+  <tr><th>Order</th><th>Drop</th><th>Status</th><th>Items</th><th>Total</th><th>Actions</th></tr>
+  {% for o in orders %}
+  <tr>
+    <td>{{ o.id }}</td>
+    <td>{{ o.drop_id }}</td>
+    <td><span class="badge">{{ o.status.value }}</span></td>
+    <td>
+      {% for line in o.lines %}{{ line.item_slug }} ×{{ line.quantity }}{% if not loop.last %}, {% endif %}{% endfor %}
+    </td>
+    <td>${{ "%.2f" % (o.total_with_fee_cents / 100) }}</td>
+    <td>
+      {% if o.status.value == "paid" %}
+        <form method="post" action="/admin/orders/{{ o.id }}/fulfill" style="display:inline">
+          <button type="submit">Fulfill</button>
+        </form>
+        <form method="post" action="/admin/orders/{{ o.id }}/fulfill" style="display:inline">
+          <input type="hidden" name="no_show" value="1">
+          <button type="submit">No-show</button>
+        </form>
+        <form method="post" action="/admin/orders/{{ o.id }}/cancel" style="display:inline">
+          <button type="submit">Cancel + refund</button>
+        </form>
+      {% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+<p><a href="/admin/drops">Manage drops</a></p>
+{% endblock %}
