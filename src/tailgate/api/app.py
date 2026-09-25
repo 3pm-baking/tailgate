@@ -311,7 +311,9 @@ def create_app(config_path=None, config=None) -> FastAPI:
         if rail is None or not hasattr(rail, "verify_webhook_signature"):
             raise HTTPException(status_code=404, detail="Unknown rail")
         signature = request.headers.get("x-square-hmacsha256-signature", "")
-        url = str(request.url)
+        # Square signs the NOTIFICATION URL; behind the tunnel request.url is
+        # the internal address, so verify against the configured public base.
+        url = f"{cfg.server.base_url}/webhooks/square"
         if not rail.verify_webhook_signature(body=body, signature=signature, url=url):
             raise HTTPException(status_code=401, detail="Bad signature")
         import json
