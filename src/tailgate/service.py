@@ -59,6 +59,9 @@ class TailgateService:
         self.notifier = notifier  # optional EmailNotifier
         self._token_signer = None  # lazily built (itsdangerous) from admin.session_secret
         self._recovery_signer_cache = None
+        from .notifications import NotificationHub, build_routes
+
+        self.notifications = NotificationHub(build_routes(config.notifications))
 
     # -- tokens (magic links) ---------------------------------------------
     def _signer(self):
@@ -107,18 +110,19 @@ class TailgateService:
         return self.verify_status_token(token) or self.verify_recovery_token(token)
 
     # -- order-link recovery ------------------------------------------------
-    async def lookup_orders(self, contact: str) -> int:
+    async def lookup_orders(self, contact: str) -> list[dict]:
         """Email magic links for a contact's active orders.
 
-        Returns the number of orders found (never surfaced to the client —
-        the API responds uniformly to avoid email enumeration). Sends one
-        email per order so each carries its own link.
+        Returns masked summaries (item names, quantity, pickup date, masked
+        contact) for on-screen display — never a link or token, those only
+        travel by email. Sends one email per order so each carries its own
+        link.
         """
         if not self.notifier or not self.notifier.config.enabled:
-            return 0
+            return []
         contact_key = contact.strip().lower()
         if "@" not in contact_key:
-            return 0
+            return []
         active = [
             o
             for o in self.storage.list_orders()
@@ -126,6 +130,7 @@ class TailgateService:
             and o.status in (OrderStatus.PENDING, OrderStatus.PAID)
         ]
         origin = self.config.server.site_origin
+        summaries = []
         for order in active:
             token = self.recovery_token(order.id)
             link = f"{origin}/order-status/?ref={order.id}&token={token}"
@@ -137,7 +142,22 @@ class TailgateService:
                 "find-my-order page."
             )
             await self.notifier.send(order.customer_contact, "Your pre-order links", body)
-        return len(active)
+            summaries.append(self._masked_summary(order))
+        return summaries
+
+    def _masked_summary(self, order: Order) -> dict:
+        contact = order.customer_contact
+        name, _, domain = contact.partition("@")
+        masked = f"{name[:1]}{'•' * max(len(name) - 1, 1)}@{domain}" if domain else contact
+        return {
+            "order_id": order.id,
+            "status": order.status.value,
+            "items": [
+                f"{line.item_slug} ({line.unit_name}) ×{line.quantity}" for line in order.lines
+            ],
+            "total_cents": order.total_with_fee_cents,
+            "contact_masked": masked,
+        }
 
     # -- availability ------------------------------------------------------
     def availability(self, now: datetime | None = None) -> dict:
@@ -331,6 +351,7 @@ class TailgateService:
         if payment.redirect_url:
             order = order.model_copy(update={"rail_ref": _extract_ref(payment)})
         await self._maybe_subscribe(order)
+        self.notifications.dispatch("order.created", order, at=now)
         return CreateResult(order=order, payment=payment, status_token=token)
 
     async def _maybe_subscribe(self, order: Order) -> None:
@@ -460,12 +481,15 @@ class TailgateService:
             raise RailError(f"unknown rail {rail_slug!r}")
         updated = await rail.confirm(payload, order)
         if updated.status is not order.status:
-            return self.storage.update_order_status(
+            result = self.storage.update_order_status(
                 order.id,
                 updated.status,
                 rail_ref=updated.rail_ref,
                 at=updated.paid_at,
             )
+            if result.status is OrderStatus.PAID:
+                self.notifications.dispatch("order.paid", result, at=updated.paid_at)
+            return result
         return order
 
     # -- cancellation ------------------------------------------------------
@@ -494,7 +518,9 @@ class TailgateService:
 
         if order.status is OrderStatus.PENDING:
             # unpaid: just cancel + release
-            return self.storage.update_order_status(order.id, OrderStatus.CANCELED, at=now)
+            canceled = self.storage.update_order_status(order.id, OrderStatus.CANCELED, at=now)
+            self.notifications.dispatch("order.canceled", canceled, at=now)
+            return canceled
 
         # paid: check cancellation window (owner bypasses)
         drop = self.storage.get_drop(order.drop_id)
@@ -520,6 +546,7 @@ class TailgateService:
         updated = self.storage.update_order_status(
             order.id, OrderStatus.CANCELED, refund_ref=refund_ref, at=now
         )
+        self.notifications.dispatch("order.canceled", updated, at=now)
         return updated
 
     # -- fulfillment -------------------------------------------------------
@@ -528,7 +555,10 @@ class TailgateService:
         if order is None:
             raise OrderError("unknown_order", "Order not found.")
         status = OrderStatus.NO_SHOW if no_show else OrderStatus.FULFILLED
-        return self.storage.update_order_status(order.id, status)
+        updated = self.storage.update_order_status(order.id, status)
+        if not no_show:
+            self.notifications.dispatch("order.fulfilled", updated)
+        return updated
 
 
 def _capacity_only(drop: Drop, lines: list[OrderLine], committed: dict[str, int]):

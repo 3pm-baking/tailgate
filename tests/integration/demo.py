@@ -76,6 +76,12 @@ def main() -> None:
             # demo: repeated testing from one IP; production default is 3
             "lookup_emails_per_contact_per_hour": 60,
         },
+        # file route: order lifecycle payloads land in /tmp/tailgate-notifications/
+        "notifications": {
+            "routes": [
+                {"type": "file", "enabled": True, "outbox_dir": "/tmp/tailgate-notifications"}
+            ],
+        },
     }
     cfg = load_config(data=data)
 

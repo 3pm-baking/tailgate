@@ -315,8 +315,10 @@ class TestLookupOrders:
         service.notifier = EmailNotifier(
             NotifierConfig(enabled=True, backend="file", outbox_dir=outbox)
         )
-        count = await service.lookup_orders("Jane@example.com")  # case-insensitive
-        assert count == 1
+        summaries = await service.lookup_orders("Jane@example.com")  # case-insensitive
+        assert len(summaries) == 1
+        assert summaries[0]["items"] == ["cheesecake (slice) ×1"]
+        assert summaries[0]["contact_masked"].startswith("j")
         files = list(__import__("pathlib").Path(outbox).glob("*.txt"))
         assert len(files) == 1
         content = files[0].read_text()
@@ -333,11 +335,11 @@ class TestLookupOrders:
         service.notifier = EmailNotifier(
             NotifierConfig(enabled=True, backend="file", outbox_dir=outbox)
         )
-        assert await service.lookup_orders("nobody@example.com") == 0
+        assert await service.lookup_orders("nobody@example.com") == []
         assert not list(__import__("pathlib").Path(outbox).iterdir())
 
     async def test_disabled_notifier_noop(self, service) -> None:
-        assert await service.lookup_orders("jane@example.com") == 0
+        assert await service.lookup_orders("jane@example.com") == []
 
     async def test_phone_contact_skipped(self, service) -> None:
         import tempfile
@@ -349,7 +351,7 @@ class TestLookupOrders:
         service.notifier = EmailNotifier(
             NotifierConfig(enabled=True, backend="file", outbox_dir=outbox)
         )
-        assert await service.lookup_orders("555-1234") == 0
+        assert await service.lookup_orders("555-1234") == []
 
 
 class TestWebhook:

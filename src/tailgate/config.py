@@ -127,6 +127,37 @@ class ServerConfig(BaseModel):
     publish_window_days: int = 14  # rolling window for drop generation
 
 
+class NotificationsConfig(BaseModel):
+    """Event notification routes — fire-and-forget fanout of order lifecycle
+    events. Each route filters events and renders the payload its own way.
+    Distinct from the transactional email notifier (recovery links)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    routes: tuple[RouteConfig, ...] = ()
+
+
+class RouteConfig(BaseModel):
+    """One notification route. ``type`` selects the transport:
+    ``discord`` (webhook embed), ``webhook`` (generic JSON POST), ``file``
+    (dev/demo — writes payloads to ``outbox_dir``)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    type: str
+    enabled: bool = False
+    events: tuple[str, ...] = (
+        "order.created",
+        "order.paid",
+        "order.canceled",
+        "order.fulfilled",
+    )
+    # discord / webhook
+    url: str | None = None
+    # file (dev/demo)
+    outbox_dir: str = "/tmp/tailgate-notifications"
+
+
 class TailgateConfig(BaseModel):
     """Top-level configuration. ``schema_version`` must match SCHEMA_VERSION."""
 
@@ -139,6 +170,7 @@ class TailgateConfig(BaseModel):
     cancellation: CancellationConfig = CancellationConfig()
     newsletter: NewsletterConfig = NewsletterConfig()
     notifier: NotifierConfig = NotifierConfig()
+    notifications: NotificationsConfig = NotificationsConfig()
 
 
 class ConfigError(ValueError):

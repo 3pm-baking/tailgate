@@ -271,10 +271,11 @@ def create_app(config_path=None, config=None) -> FastAPI:
         contact = (body.get("contact") or "").strip()
         if not contact or "@" not in contact or len(contact) > 200:
             raise HTTPException(status_code=400, detail="Enter a valid email address.")
-        await service_instance.lookup_orders(contact)
+        summaries = await service_instance.lookup_orders(contact)
         return {
             "sent": True,
             "message": "If an order exists for that email, we've sent the link(s).",
+            "orders": summaries,
         }
 
     @app.post("/api/v1/orders/{order_ref}/cancel")

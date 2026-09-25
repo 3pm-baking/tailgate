@@ -1,0 +1,186 @@
+"""Event notification routes — fire-and-forget fanout of order lifecycle
+events to configured transports (Discord embed, generic webhook, file).
+
+Design rules:
+- Routes are config-driven; adding a transport = one class, no core changes.
+- Dispatch never raises and never blocks the order flow: an outage must not
+  break checkout (same rule as the newsletter opt-in).
+- The payload is transport-agnostic; each route renders it its own way.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import threading
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import httpx2 as httpx
+
+from .config import RouteConfig
+from .models import Order
+
+logger = logging.getLogger("tailgate")
+
+EVENT_TITLES = {
+    "order.created": "New order",
+    "order.paid": "Order paid",
+    "order.canceled": "Order canceled",
+    "order.fulfilled": "Order fulfilled",
+}
+
+
+def event_payload(event: str, order: Order, at: datetime | None = None) -> dict[str, Any]:
+    """Transport-agnostic event payload."""
+    return {
+        "event": event,
+        "order_id": order.id,
+        "drop_id": order.drop_id,
+        "status": order.status.value,
+        "total_cents": order.total_with_fee_cents,
+        "lines": [
+            {"item": line.item_slug, "unit": line.unit_name, "qty": line.quantity}
+            for line in order.lines
+        ],
+        "customer_name": order.customer_name,
+        "pickup_point": order.pickup_point_slug,
+        "at": (at or datetime.now(UTC)).isoformat(),
+    }
+
+
+class Route:
+    """Base for one notification transport."""
+
+    def __init__(self, config: RouteConfig, client: httpx.AsyncClient | None = None) -> None:
+        self.config = config
+        self._client = client  # injectable for tests
+
+    def handles(self, event: str) -> bool:
+        return self.config.enabled and event in self.config.events
+
+    def _client_or_default(self) -> httpx.AsyncClient:
+        if self._client is None:
+            self._client = httpx.AsyncClient(timeout=10)
+        return self._client
+
+    async def send(self, payload: dict[str, Any]) -> bool:  # pragma: no cover
+        raise NotImplementedError
+
+
+class DiscordRoute(Route):
+    """Discord webhook: rich embed card."""
+
+    async def send(self, payload: dict[str, Any]) -> bool:
+        if not self.config.url:
+            return False
+        lines = ", ".join(
+            f"{line['item']} ({line['unit']}) ×{line['qty']}" for line in payload["lines"]
+        )
+        embed = {
+            "title": EVENT_TITLES.get(payload["event"], payload["event"]),
+            "color": 0x1E7D3C if payload["event"] == "order.paid" else 0x8A8A8A,
+            "fields": [
+                {"name": "Order", "value": payload["order_id"], "inline": True},
+                {"name": "Total", "value": f"${payload['total_cents'] / 100:.2f}", "inline": True},
+                {"name": "Items", "value": lines or "—"},
+                {"name": "Customer", "value": payload["customer_name"] or "—", "inline": True},
+                {"name": "Pickup", "value": payload["pickup_point"] or "—", "inline": True},
+            ],
+            "timestamp": payload["at"],
+        }
+        try:
+            response = await self._client_or_default().post(
+                self.config.url, json={"embeds": [embed]}
+            )
+            return response.status_code < 400
+        except Exception as exc:
+            logger.warning("discord route failed: %s", exc)
+            return False
+
+
+class WebhookRoute(Route):
+    """Generic HTTP POST of the raw event JSON — any consumer."""
+
+    async def send(self, payload: dict[str, Any]) -> bool:
+        if not self.config.url:
+            return False
+        try:
+            response = await self._client_or_default().post(self.config.url, json=payload)
+            return response.status_code < 400
+        except Exception as exc:
+            logger.warning("webhook route failed: %s", exc)
+            return False
+
+
+class FileRoute(Route):
+    """Dev/demo: write the payload JSON to outbox_dir."""
+
+    async def send(self, payload: dict[str, Any]) -> bool:
+        try:
+            outbox = Path(self.config.outbox_dir)
+            outbox.mkdir(parents=True, exist_ok=True)
+            name = f"{payload['at'].replace(':', '')}-{payload['event']}-{payload['order_id']}.json"
+            (outbox / name).write_text(
+                json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
+            return True
+        except Exception as exc:
+            logger.warning("file route failed: %s", exc)
+            return False
+
+
+ROUTE_TYPES: dict[str, type[Route]] = {
+    "discord": DiscordRoute,
+    "webhook": WebhookRoute,
+    "file": FileRoute,
+}
+
+
+def build_routes(config) -> list[Route]:
+    routes = []
+    for route_config in config.routes:
+        cls = ROUTE_TYPES.get(route_config.type)
+        if cls is None:
+            logger.warning("unknown notification route type: %s", route_config.type)
+            continue
+        routes.append(cls(route_config))
+    return routes
+
+
+class NotificationHub:
+    """Fanout: dispatch an event to every enabled route that handles it."""
+
+    def __init__(self, routes: list[Route]) -> None:
+        self.routes = routes
+
+    def dispatch(self, event: str, order: Order, at: datetime | None = None) -> None:
+        """Fire-and-forget: never raises, never blocks the caller.
+
+        Inside a running loop (FastAPI request handlers) the send is a task
+        on that loop; without a loop (sync callers) it runs on a daemon
+        thread with its own loop.
+        """
+        payload = event_payload(event, order, at)
+        for route in self.routes:
+            if not route.handles(event):
+                continue
+            try:
+                task = asyncio.create_task(route.send(payload))
+                task.add_done_callback(_log_task_exception)
+            except RuntimeError:
+                threading.Thread(target=_run_send, args=(route, payload), daemon=True).start()
+
+
+def _log_task_exception(task: asyncio.Task) -> None:
+    if not task.cancelled() and task.exception() is not None:
+        logger.warning("notification route raised: %s", task.exception())
+
+
+def _run_send(route: Route, payload: dict[str, Any]) -> None:
+    try:
+        asyncio.run(route.send(payload))
+    except Exception as exc:
+        logger.warning("notification route raised: %s", exc)
