@@ -90,6 +90,7 @@ class DiscordRoute(Route):
                 {"name": "Pickup", "value": payload["pickup_point"] or "—", "inline": True},
             ],
             "timestamp": payload["at"],
+            "footer": {"text": "tailgate"},
         }
         try:
             response = await self._client_or_default().post(
