@@ -19,6 +19,9 @@ services:
       SQUARE_LOCATION_ID: ${SQUARE_LOCATION_ID}
       TAILGATE_ADMIN_PASSWORD: ${TAILGATE_ADMIN_PASSWORD}
       TAILGATE_SESSION_SECRET: ${TAILGATE_SESSION_SECRET}
+      SMTP2GO_USERNAME: ${SMTP2GO_USERNAME}
+      SMTP2GO_PASSWORD: ${SMTP2GO_PASSWORD}
+      DISCORD_WEBHOOK_URL: ${DISCORD_WEBHOOK_URL}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
       interval: 30s

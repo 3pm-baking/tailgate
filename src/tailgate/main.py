@@ -37,6 +37,13 @@ def load_runtime_config(path: Path | None) -> TailgateConfig:
         overlays.setdefault("server", {}).setdefault("admin", {})["password"] = pw
     if secret := os.environ.get("TAILGATE_SESSION_SECRET"):
         overlays.setdefault("server", {}).setdefault("admin", {})["session_secret"] = secret
+    if user := os.environ.get("SMTP2GO_USERNAME"):
+        overlays.setdefault("notifier", {})["username"] = user
+    if password := os.environ.get("SMTP2GO_PASSWORD"):
+        overlays.setdefault("notifier", {})["password"] = password
+    if webhook := os.environ.get("DISCORD_WEBHOOK_URL"):
+        routes = overlays.setdefault("notifications", {}).setdefault("routes", [])
+        routes.append({"type": "discord", "enabled": True, "url": webhook})
 
     if overlays:
         merged = _deep_merge(cfg.model_dump(), overlays)
