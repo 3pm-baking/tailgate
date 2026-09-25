@@ -421,7 +421,7 @@ class TailgateService:
             return {}
         when = ""
         if option.pickup_at is not None:
-            when = option.pickup_at.strftime("%a, %b %-d")
+            when = _relative_pickup_date(option.pickup_at)
             if point.window_start and point.window_end:
                 when += f" · {_clock(point.window_start)}–{_clock(point.window_end)}"
         return {"label": point.label, "when": when}
@@ -623,6 +623,15 @@ def _clock(hhmm: str) -> str:
     hour, minute = (int(part) for part in hhmm.split(":"))
     ampm = "PM" if hour >= 12 else "AM"
     return f"{hour % 12 or 12}:{minute:02d} {ampm}"
+
+
+def _relative_pickup_date(pickup_at: datetime) -> str:
+    """'Next Tuesday, Sep 29' when within a week, else 'Tuesday, Sep 29'."""
+    weekday = pickup_at.strftime("%A")
+    date = pickup_at.strftime("%b %-d")
+    days_ahead = (pickup_at.date() - datetime.now().date()).days
+    prefix = "Next " if 0 <= days_ahead <= 7 else ""
+    return f"{prefix}{weekday}, {date}"
 
 
 def _extract_ref(payment: PaymentInstructions) -> str | None:
