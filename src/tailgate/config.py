@@ -67,6 +67,10 @@ class CancellationConfig(BaseModel):
 
     self_service: bool = True
     deadline: str = "at_cutoff"  # "at_cutoff" | "hours_before_pickup:N"
+    # Hard floor: no cancellations/refunds within this many hours of pickup,
+    # even if the drop's cutoff is later. Also the minimum ordering lead time
+    # enforced at drop creation (cutoff must be >= this before pickup_at).
+    min_hours_before_pickup: int = 48
 
 
 class NewsletterConfig(BaseModel):

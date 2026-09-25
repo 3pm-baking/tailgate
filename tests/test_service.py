@@ -148,6 +148,35 @@ class TestCreateOrder:
                 rail_slug="cash",
             )
 
+    async def test_rail_failure_releases_reservation(self, service) -> None:
+        """If the rail fails after reservation, the order is released — no
+        orphaned pending orders consuming capacity or the customer's limit."""
+        from tailgate.rails import RailError
+
+        seed_drop(service)
+
+        class FailingRail:
+            slug = "square"
+
+            async def create_payment(self, order, *, redirect_url=None):
+                raise RailError("square down")
+
+        service.rails["square"] = FailingRail()
+        with pytest.raises(RailError):
+            await service.create_order(
+                drop_id="d1",
+                fulfillment_type="pickup",
+                pickup_point_slug="west-asheville",
+                lines_spec=lines_spec(),
+                customer_name="Jane",
+                customer_contact="jane@example.com",
+                now=NOW,
+            )
+        # no pending orders left: capacity and customer limit are free
+        assert service.storage.committed_units("d1") == {}
+        orders = service.storage.list_orders(drop_id="d1")
+        assert all(o.status is not OrderStatus.PENDING for o in orders)
+
     async def test_empty_order(self, service) -> None:
         seed_drop(service)
         with pytest.raises(OrderError, match="empty_order"):

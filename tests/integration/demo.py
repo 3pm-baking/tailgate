@@ -39,6 +39,7 @@ def main() -> None:
     parser.add_argument("--api-port", type=int, default=8901)
     parser.add_argument("--site-port", type=int, default=8902)
     parser.add_argument("--site-origin", default=None, help="CORS origin of the consuming site")
+    parser.add_argument("--square-token", default=None, help="sandbox token (overrides local .env)")
     args = parser.parse_args()
 
     import tempfile
@@ -59,6 +60,37 @@ def main() -> None:
         "rails": {"square": {"enabled": False}, "cash": {"enabled": True}},
     }
     cfg = load_config(data=data)
+
+    # Local .env (gitignored) may carry a sandbox token — enables the real
+    # Square sandbox checkout experience. The value is never displayed.
+    env_file = Path(__file__).resolve().parents[2] / ".env"
+    sandbox_token = None
+    if env_file.exists():
+        for line in env_file.read_text().splitlines():
+            if line.startswith("SQUARE_ACCESS_TOKEN="):
+                value = line.split("=", 1)[1].strip()
+                if value:
+                    sandbox_token = value
+    if args.square_token:
+        sandbox_token = args.square_token
+    if sandbox_token:
+        # enable the square rail in the config so the service selects it
+        cfg = cfg.model_copy(
+            update={
+                "rails": cfg.rails.model_copy(
+                    update={
+                        "square": cfg.rails.square.model_copy(
+                            update={
+                                "enabled": True,
+                                "environment": "sandbox",
+                                "access_token": sandbox_token,
+                                "location_id": "LF5G5Z009CNF2",
+                            }
+                        )
+                    }
+                )
+            }
+        )
 
     storage = SQLiteStorage(cfg.server.db_path)
     storage.migrate()
@@ -115,6 +147,25 @@ def main() -> None:
     def fake_build_rails(c):
         from tailgate.rails.cash import CashRail
 
+        if sandbox_token:
+            # Real Square sandbox rail: checkout redirects to Square's page.
+            # A local webhook key lets the test harness deliver signed
+            # payment.updated events (the real key arrives at registration).
+            import secrets
+
+            webhook_key = secrets.token_hex(24)
+            Path("/tmp/tailgate-demo-webhook-key").write_text(webhook_key)
+            print("square rail: SANDBOX (checkout redirects to Square)")
+            return {
+                "square": SquareRail(
+                    access_token=sandbox_token,
+                    location_id="LF5G5Z009CNF2",
+                    environment="sandbox",
+                    webhook_signature_key=webhook_key,
+                ),
+                "cash": CashRail(),
+            }
+        print("square rail: disabled (cash rail only)")
         return {"square": SquareRail(access_token=None, location_id="x"), "cash": CashRail()}
 
     app_module.build_rails = fake_build_rails
@@ -148,53 +199,81 @@ def main() -> None:
         pass
 
 
-def build_drop(drop_id, *, label, cutoff, caps, delivery=False):
-    cheesecake = Item(
-        slug="german-cheesecake",
-        name="German Cheesecake",
-        units=(
+# Demo catalog: built from the REAL recipe data — site product YAMLs give
+# slug/title/price (synced from data/recipes), and the recipe files give the
+# real sale_unit (slice/each/cookie...). Whole-cake variants price at 9× the
+# slice, matching observed direct-sale practice ($7 slice → $63 cake).
+DEMO_PRODUCTS: dict[str, dict] = {}
+
+
+def _load_demo_catalog() -> None:
+    """Load real products from the site sync YAMLs + recipe sale units."""
+    import yaml
+
+    root = Path(__file__).resolve().parents[3]
+    sale_units: dict[str, str] = {}
+    recipes_dir = root / "data" / "recipes"
+    if recipes_dir.exists():
+        for recipe_file in recipes_dir.glob("*.yaml"):
+            recipe = yaml.safe_load(recipe_file.read_text()) or {}
+            if recipe.get("name") and recipe.get("sale_unit"):
+                sale_units[recipe["name"]] = recipe["sale_unit"]
+
+    products_dir = root / "site" / "content" / "products"
+    for subdir in ("also-available", "pantry"):
+        subdir_path = products_dir / subdir
+        if not subdir_path.exists():
+            continue
+        for product_file in sorted(subdir_path.glob("*.yml")):
+            product = yaml.safe_load(product_file.read_text()) or {}
+            slug = product.get("slug")
+            title = product.get("title")
+            price = product.get("price")
+            if not slug or not title or price is None:
+                continue
+            unit_name = sale_units.get(title, "each")
+            DEMO_PRODUCTS[slug] = {
+                "name": title,
+                "price_cents": int(round(float(price) * 100)),
+                "unit": unit_name,
+            }
+
+
+_load_demo_catalog()
+
+
+def build_drop(drop_id, *, label, cutoff, caps, caps_default=6, delivery=False):
+    items = []
+    for slug, product in DEMO_PRODUCTS.items():
+        unit_name = product["unit"]
+        units = [
             Unit(
-                name="slice",
-                price_cents=600,
+                name=unit_name,
+                price_cents=product["price_cents"],
                 price_source="retail",
                 fulfillment_types=frozenset({FulfillmentType.PICKUP}),
-            ),
-            Unit(
-                name="whole",
-                price_cents=4500,
-                price_source="wholesale",
-                fulfillment_types=frozenset({FulfillmentType.PICKUP, FulfillmentType.DELIVERY}),
-            ),
-        ),
-    )
-    strudel = Item(
-        slug="apple-strudel",
-        name="Apple Strudel",
-        units=(
-            Unit(
-                name="slice",
-                price_cents=500,
-                price_source="retail",
-                fulfillment_types=frozenset({FulfillmentType.PICKUP}),
-            ),
-        ),
-    )
-    zupfkuchen = Item(
-        slug="russian-pull-cake",
-        name="Russian Pull Cake",
-        units=(
-            Unit(
-                name="slice",
-                price_cents=650,
-                price_source="retail",
-                fulfillment_types=frozenset({FulfillmentType.PICKUP}),
-            ),
-        ),
-    )
+            )
+        ]
+        # whole-cake variant for slice-based products (9× slice, matching
+        # observed direct-sale practice), deliverable + pickup
+        if unit_name == "slice":
+            units.append(
+                Unit(
+                    name="whole",
+                    price_cents=product["price_cents"] * 9,
+                    price_source="wholesale",
+                    fulfillment_types=frozenset({FulfillmentType.PICKUP, FulfillmentType.DELIVERY}),
+                )
+            )
+        items.append(Item(slug=slug, name=product["name"], units=tuple(units)))
+    # pickup happens on the drop's date at market-open (9am), so the lead-time
+    # floor can be enforced against a real fulfillment moment
+    pickup_at = cutoff + timedelta(days=2)  # cutoff is ~2 days before market
     options = [
         FulfillmentOption(
             type=FulfillmentType.PICKUP,
             cutoff=cutoff,
+            pickup_at=pickup_at,
             pickup_points=(
                 PickupPoint(slug="west-asheville", label="West Asheville Tailgate Market"),
                 PickupPoint(slug="black-mountain", label="Black Mountain Tailgate Market"),
@@ -208,6 +287,7 @@ def build_drop(drop_id, *, label, cutoff, caps, delivery=False):
             FulfillmentOption(
                 type=FulfillmentType.DELIVERY,
                 cutoff=cutoff,
+                pickup_at=pickup_at,
                 delivery=DeliveryOption(
                     zones=("asheville-city",),
                     fee_tiers=(("asheville-city", 500),),
@@ -218,9 +298,15 @@ def build_drop(drop_id, *, label, cutoff, caps, delivery=False):
         )
     return Drop(
         id=drop_id,
-        items=(cheesecake, strudel, zupfkuchen),
+        items=tuple(items),
         fulfillment_options=tuple(options),
-        capacity=Capacity(item_caps=caps, total_cap=100),
+        capacity=Capacity(
+            item_caps={
+                slug: (caps.get(slug, caps_default) if isinstance(caps, dict) else caps)
+                for slug in DEMO_PRODUCTS
+            },
+            total_cap=100,
+        ),
     )
 
 

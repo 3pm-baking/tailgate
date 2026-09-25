@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 from .config import TailgateConfig
-from .cutoff import check_cutoff, next_open_drop
+from .cutoff import cancellation_open, check_cutoff, next_open_drop
 from .models import (
     Drop,
     FulfillmentType,
@@ -40,6 +40,7 @@ class OrderError(ValueError):
 class CreateResult:
     order: Order
     payment: PaymentInstructions
+    status_token: str
 
 
 class TailgateService:
@@ -240,11 +241,25 @@ class TailgateService:
                 )
             raise OrderError("past_cutoff", "Orders for this pickup have closed.")
 
-        payment = await rail.create_payment(order)
+        # rail payment: on failure, release the reservation (no orphaned pending
+        # orders consuming capacity or blocking the customer's limit)
+        # The status token is generated BEFORE the payment link so the provider
+        # can redirect the customer back to the merchant's status page.
+        token = self.status_token(order.id)
+        redirect_url = None
+        if self.config.server.site_origin:
+            redirect_url = (
+                f"{self.config.server.site_origin}/order-status/?ref={order.id}&token={token}"
+            )
+        try:
+            payment = await rail.create_payment(order, redirect_url=redirect_url)
+        except RailError:
+            self.storage.update_order_status(order.id, OrderStatus.EXPIRED, at=now)
+            raise
         if payment.redirect_url:
             order = order.model_copy(update={"rail_ref": _extract_ref(payment)})
         await self._maybe_subscribe(order)
-        return CreateResult(order=order, payment=payment)
+        return CreateResult(order=order, payment=payment, status_token=token)
 
     async def _maybe_subscribe(self, order: Order) -> None:
         """Best-effort newsletter opt-in; never blocks or fails checkout."""
@@ -391,13 +406,18 @@ class TailgateService:
         drop = self.storage.get_drop(order.drop_id)
         if drop is None:
             raise OrderError("unknown_drop", "Order drop not found.")
-        if not owner:
-            decision = check_cutoff(drop, order.fulfillment_type, now)
-            if not decision.open:
-                raise OrderError(
-                    "past_cutoff",
-                    "The cancellation window has closed — contact us and we'll help.",
-                )
+        # the refund floor: no cancellations within min_hours of pickup,
+        # even if the drop's ordering cutoff is later (owner bypasses)
+        if not owner and not cancellation_open(
+            drop,
+            order.fulfillment_type,
+            now,
+            min_hours_before_pickup=self.config.cancellation.min_hours_before_pickup,
+        ):
+            raise OrderError(
+                "past_cutoff",
+                "The cancellation window has closed — contact us and we'll help.",
+            )
 
         rail = self.rails.get(order.rail or "")
         refund_ref = None

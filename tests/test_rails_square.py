@@ -84,6 +84,7 @@ class TestConfirm:
         updated = await square_rail.confirm(completed_payload(order.id), order)
         assert updated.status is OrderStatus.PAID
         assert updated.paid_at is not None
+        assert updated.rail_ref == "PAY1"  # stored for refunds
 
     async def test_non_completed_leaves_untouched(self, square_rail) -> None:
         order = make_order()

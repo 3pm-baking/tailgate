@@ -19,6 +19,10 @@ from typing import Any
 from ..models import Order
 
 
+class RailError(RuntimeError):
+    pass
+
+
 @dataclass(frozen=True)
 class PaymentInstructions:
     """What the customer sees after submitting an order."""
@@ -28,17 +32,18 @@ class PaymentInstructions:
     rail: str = ""
 
 
-class RailError(RuntimeError):
-    pass
-
-
 class Rail(abc.ABC):
     """A payment provider adapter. Implementations must be I/O-injectable."""
 
     slug: str
 
     @abc.abstractmethod
-    async def create_payment(self, order: Order) -> PaymentInstructions: ...
+    async def create_payment(
+        self, order: Order, *, redirect_url: str | None = None
+    ) -> PaymentInstructions:
+        """Create the payment. ``redirect_url`` (when given) is where the
+        provider should send the customer after payment completes."""
+        ...
 
     @abc.abstractmethod
     async def confirm(self, payload: dict[str, Any], order: Order) -> Order:

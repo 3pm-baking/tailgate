@@ -15,7 +15,9 @@ from . import PaymentInstructions, Rail, RailError
 class CashRail(Rail):
     slug = "cash"
 
-    async def create_payment(self, order: Order) -> PaymentInstructions:
+    async def create_payment(
+        self, order: Order, *, redirect_url: str | None = None
+    ) -> PaymentInstructions:
         return PaymentInstructions(
             rail=self.slug,
             instructions=("Pay at pickup. Your order is reserved — bring payment to the booth."),

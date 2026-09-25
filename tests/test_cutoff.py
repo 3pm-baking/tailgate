@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 
 from tailgate.cutoff import cancellation_open, check_cutoff, next_open_drop
@@ -84,3 +86,86 @@ class TestNextOpenDrop:
     def test_none_when_all_closed(self) -> None:
         closed = make_drop("closed", pickup_cutoff=NOW)
         assert next_open_drop([closed], FulfillmentType.PICKUP, hours_ahead(1)) is None
+
+
+class TestLeadTimeValidation:
+    """The 48h floor applies to BOTH ordering and cancellation."""
+
+    def test_valid_lead_time_passes(self) -> None:
+        from tailgate.cutoff import validate_lead_time
+
+        drop = make_drop(pickup_cutoff=NOW)  # cutoff 48h+ before pickup_at
+        validate_lead_time(drop, min_hours_before_pickup=48)
+
+    def test_late_cutoff_rejected(self) -> None:
+        from tailgate.cutoff import validate_lead_time
+
+        # pickup only 24h after the cutoff -> violates the 48h floor
+        drop = make_drop(pickup_cutoff=NOW + timedelta(hours=72))
+        drop = drop.model_copy(
+            update={
+                "fulfillment_options": tuple(
+                    o.model_copy(update={"pickup_at": NOW + timedelta(hours=96)})
+                    for o in drop.fulfillment_options
+                )
+            }
+        )
+        with pytest.raises(ValueError, match="lead-time floor"):
+            validate_lead_time(drop, min_hours_before_pickup=48)
+
+    def test_no_pickup_at_skips_validation(self) -> None:
+        from tailgate.cutoff import validate_lead_time
+
+        drop = make_drop(pickup_cutoff=NOW)  # no pickup_at set
+        validate_lead_time(drop, min_hours_before_pickup=48)
+
+
+class TestRefundFloor:
+    """No cancellations within min_hours of pickup, even with a later cutoff."""
+
+    def test_blocked_within_floor(self) -> None:
+        from tailgate.cutoff import cancellation_open
+
+        # pickup in 72h, cutoff in 48h... but floor is 48h before pickup = 24h out
+        drop = make_drop(pickup_cutoff=NOW + timedelta(hours=72))
+        drop = drop.model_copy(
+            update={
+                "fulfillment_options": tuple(
+                    o.model_copy(update={"pickup_at": NOW + timedelta(hours=72)})
+                    for o in drop.fulfillment_options
+                )
+            }
+        )
+        # 30h before pickup: inside the 48h floor -> blocked despite open cutoff
+        assert (
+            cancellation_open(
+                drop,
+                FulfillmentType.PICKUP,
+                NOW + timedelta(hours=42),
+                min_hours_before_pickup=48,
+            )
+            is False
+        )
+
+    def test_allowed_outside_floor(self) -> None:
+        from tailgate.cutoff import cancellation_open
+
+        drop = make_drop(pickup_cutoff=NOW + timedelta(hours=96))
+        drop = drop.model_copy(
+            update={
+                "fulfillment_options": tuple(
+                    o.model_copy(update={"pickup_at": NOW + timedelta(hours=96)})
+                    for o in drop.fulfillment_options
+                )
+            }
+        )
+        # 60h before pickup: outside the floor -> allowed
+        assert (
+            cancellation_open(
+                drop,
+                FulfillmentType.PICKUP,
+                NOW + timedelta(hours=36),
+                min_hours_before_pickup=48,
+            )
+            is True
+        )

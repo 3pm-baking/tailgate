@@ -99,6 +99,7 @@ class FulfillmentOption(BaseModel):
 
     type: FulfillmentType
     cutoff: datetime  # per-fulfillment cutoff; orders close at this instant
+    pickup_at: datetime | None = None  # when fulfillment actually happens
     pickup_points: tuple[PickupPoint, ...] = ()
     delivery: DeliveryOption | None = None
     min_order_cents: int | None = None  # items-only minimum (fees excluded)

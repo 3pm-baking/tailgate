@@ -122,12 +122,21 @@ def register_admin_routes(
         require_admin(request)
 
         body = await request.json()
+        from ..cutoff import validate_lead_time
         from ..models import Drop
 
         try:
             drop = Drop.model_validate(body)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Invalid drop: {exc}") from exc
+        # lead-time floor: orders must close >= min_hours before pickup
+        try:
+            validate_lead_time(
+                drop,
+                min_hours_before_pickup=config.cancellation.min_hours_before_pickup,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         storage.upsert_drop(drop)
         return {"ok": True, "drop_id": drop.id}
 

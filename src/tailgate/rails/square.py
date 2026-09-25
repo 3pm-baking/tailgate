@@ -46,11 +46,15 @@ class SquareRail(Rail):
         self.webhook_signature_key = webhook_signature_key
         self._client = client
 
-    async def create_payment(self, order: Order) -> PaymentInstructions:
+    async def create_payment(
+        self, order: Order, *, redirect_url: str | None = None
+    ) -> PaymentInstructions:
         """Create a Square-hosted checkout page for ``order``.
 
         Line items mirror the order lines; the delivery fee (if any) is a
         separate line item so item revenue and fee revenue stay distinct.
+        ``redirect_url`` sends the customer back to the merchant's status
+        page after payment.
         """
         line_items = [
             {
@@ -75,7 +79,7 @@ class SquareRail(Rail):
                 "reference_id": order.id,
                 "line_items": line_items,
             },
-            "checkout_options": {"redirect_url": None},
+            "checkout_options": {"redirect_url": redirect_url},
             "payment_note": f"tailgate order {order.id}",
         }
         response = await self._client_or_raise().post(
@@ -94,7 +98,8 @@ class SquareRail(Rail):
         """Apply a ``payment.updated`` webhook payload.
 
         Idempotent: already-paid orders return unchanged; non-COMPLETED
-        statuses leave the order untouched.
+        statuses leave the order untouched. Stores the Square payment id as
+        the rail reference (refunds need it).
         """
         if order.status is OrderStatus.PAID:
             return order
@@ -103,7 +108,8 @@ class SquareRail(Rail):
             return order  # not a completion event; leave untouched
         if order.rail_ref and payment.get("id") and order.rail_ref != payment["id"]:
             raise RailError(f"payment id mismatch for order {order.id}: {payment.get('id')}")
-        return transition(order, OrderStatus.PAID)
+        updated = transition(order, OrderStatus.PAID)
+        return updated.model_copy(update={"rail_ref": payment.get("id")})
 
     async def refund(self, order: Order) -> str:
         body = {

@@ -190,7 +190,7 @@ def create_app(config_path=None, config=None) -> FastAPI:
                 status_code=status,
             )
         order = result.order
-        token = service_instance.status_token(order.id)
+        token = result.status_token
         return JSONResponse(
             {
                 "order_ref": order.id,
@@ -211,6 +211,18 @@ def create_app(config_path=None, config=None) -> FastAPI:
         order = storage.get_order(order_ref)
         if order is None:
             raise HTTPException(status_code=404, detail="Order not found")
+        # the customer-facing cancellation deadline (earlier of the ordering
+        # cutoff and the refund floor)
+        cancellation_deadline = None
+        drop = storage.get_drop(order.drop_id)
+        if drop is not None:
+            from ..cutoff import cancellation_deadline as compute_deadline
+
+            cancellation_deadline = compute_deadline(
+                drop,
+                order.fulfillment_type,
+                min_hours_before_pickup=cfg.cancellation.min_hours_before_pickup,
+            ).isoformat()
         return {
             "order_ref": order.id,
             "status": order.status.value,
@@ -218,6 +230,7 @@ def create_app(config_path=None, config=None) -> FastAPI:
             "total_cents": order.total_with_fee_cents,
             "pickup_point": order.pickup_point_slug,
             "cancellable": order.status.value in ("pending", "paid"),
+            "cancellation_deadline": cancellation_deadline,
         }
 
     @app.post("/api/v1/orders/{order_ref}/cancel")

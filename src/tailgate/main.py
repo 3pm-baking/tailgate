@@ -12,6 +12,16 @@ from pathlib import Path
 from .config import TailgateConfig, load_config
 
 
+def _deep_merge(base: dict, overlay: dict) -> dict:
+    """Merge overlay into base recursively — overlay values win, siblings survive."""
+    for key, value in overlay.items():
+        if isinstance(value, dict) and isinstance(base.get(key), dict):
+            _deep_merge(base[key], value)
+        else:
+            base[key] = value
+    return base
+
+
 def load_runtime_config(path: Path | None) -> TailgateConfig:
     """Load config file, then overlay secrets from the environment."""
     cfg = load_config(path)
@@ -29,10 +39,7 @@ def load_runtime_config(path: Path | None) -> TailgateConfig:
         overlays.setdefault("server", {}).setdefault("admin", {})["session_secret"] = secret
 
     if overlays:
-        merged = cfg.model_dump()
-        for section, values in overlays.items():
-            for key, value in values.items():
-                merged[section][key] = value
+        merged = _deep_merge(cfg.model_dump(), overlays)
         return TailgateConfig.model_validate(merged)
     return cfg
 
