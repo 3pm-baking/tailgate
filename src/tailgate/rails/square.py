@@ -114,6 +114,18 @@ class SquareRail(Rail):
         updated = transition(order, OrderStatus.PAID)
         return updated.model_copy(update={"rail_ref": payment.get("id")})
 
+    async def order_reference(self, square_order_id: str) -> str | None:
+        """Fetch an order's reference_id from the Square Orders API.
+
+        Checkout-created payments don't always carry reference_id, but the
+        order always does (we set it at checkout creation).
+        """
+        response = await self._client_or_raise().get(f"/v2/orders/{square_order_id}")
+        data = response.json()
+        if response.status_code >= 400:
+            return None
+        return (data.get("order") or {}).get("reference_id")
+
     async def refund(self, order: Order) -> str:
         body = {
             "idempotency_key": str(uuid.uuid4()),

@@ -319,8 +319,12 @@ def create_app(config_path=None, config=None) -> FastAPI:
         import json
 
         payload = json.loads(body)
-        # Square payment.updated carries reference_id = our order id
-        order_ref = payload.get("data", {}).get("object", {}).get("payment", {}).get("reference_id")
+        # Square payment.updated carries reference_id = our order id; some
+        # checkout payments omit it, so fall back to the Square order lookup.
+        payment = payload.get("data", {}).get("object", {}).get("payment", {})
+        order_ref = payment.get("reference_id")
+        if not order_ref and payment.get("order_id") and hasattr(rail, "order_reference"):
+            order_ref = await rail.order_reference(payment["order_id"])
         try:
             order = await service_instance.handle_webhook(rail_slug, payload, order_ref)
         except RailError as exc:
