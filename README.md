@@ -95,6 +95,8 @@ Fill in `.env`:
 | `SQUARE_WEBHOOK_SIGNATURE_KEY` | Square webhook subscription |
 | `TAILGATE_ADMIN_PASSWORD` | your choice (owner console login) |
 | `TAILGATE_SESSION_SECRET` | `python -c "import secrets; print(secrets.token_hex(32))"` |
+| `SMTP2GO_USERNAME`, `SMTP2GO_PASSWORD` | your SMTP relay (only if `notifier.backend: smtp`) |
+| `DISCORD_WEBHOOK_URL` | Discord channel → Integrations → Webhooks → Copy URL (only if a discord route is enabled) |
 
 Edit `tailgate.yaml` for policy: rate limits, spam controls, cancellation
 window, newsletter opt-in, publish window. **Secrets never go in this file.**
@@ -131,14 +133,26 @@ curl -X POST https://preorder.yourdomain.com/admin/drops \
     "fulfillment_options": [{
       "type": "pickup",
       "cutoff": "2026-09-28T18:00:00-04:00",
-      "pickup_points": [{"slug": "west-asheville", "label": "West Asheville Tailgate"}]
+      "pickup_points": [{"slug": "my-market", "label": "My Market"}]
     }],
     "capacity": {"item_caps": {"cheesecake": 6}, "total_cap": 100}
   }'
 ```
 
 Or drive it programmatically — drops are plain JSON, so a scheduled script
-can generate them from your own schedule source (see "Drop generation" below).
+can generate them from your own schedule source:
+
+```bash
+python scripts/seed_drops.py \
+  --schedule docs/examples/schedule.yaml \
+  --catalog docs/examples/catalog.yaml \
+  --base-url https://preorder.yourdomain.com \
+  --password "$TAILGATE_ADMIN_PASSWORD" --weeks 4 --cutoff-hours 48
+```
+
+The script reads a recurring-event schedule and a catalog YAML (formats
+documented in `docs/examples/`) and posts one drop per upcoming date. Always
+`--dry-run` first.
 
 ### 5. Wire up your website
 
@@ -184,6 +198,56 @@ form shows a checkbox (**unchecked by default** — cleanest consent); checked
 subscribers are added to Listmonk with *pending* status, so your existing
 double-opt-in flow confirms them.
 
+### Email & notifications
+
+Two independent channels, both off until configured:
+
+**Recovery notifier** (transactional email): customers get a magic link to
+their order at checkout; if they lose it, the order-lookup form emails the
+link again. Configure under `notifier:` — backends: `none` (default),
+`smtp` (any relay; credentials from `SMTP2GO_USERNAME`/`SMTP2GO_PASSWORD`),
+or `file` (dev: writes messages to `outbox_dir` instead of sending).
+
+**Notification routes** (broadcast fanout): on every order lifecycle event
+(created/paid/canceled/fulfilled) tailgate POSTs a payload to each enabled
+route under `notifications.routes`:
+
+- `discord` — rich embed card (order, total, items, customer, pickup) via a
+  Discord webhook URL
+- `webhook` — generic JSON POST to any consumer (Zapier, n8n, your own
+  endpoint)
+- `file` — dev/demo: writes payloads to `outbox_dir`
+
+Route sends are fire-and-forget on a background thread — a slow or down
+consumer never blocks checkout. Outbound calls use a custom User-Agent;
+some CDNs (Cloudflare bot protection, error 1010) reject default python
+user-agents.
+
+### Deploying behind a proxy or tunnel
+
+Four gotchas that only show up in production — all handled by default, but
+worth verifying before launch:
+
+1. **Webhook signatures verify against the public URL.** Square signs the
+   notification URL it was given; tailgate verifies against
+   `server.base_url`. If you change the public hostname, update
+   `base_url` — a mismatch fails signature verification with HTTP 401.
+2. **Outbound webhooks need a non-default User-Agent.** Cloudflare bot
+   protection (error 1010) blocks default python user-agents on
+   `discord.com` and similar. tailgate sends a custom UA; if you add your
+   own HTTP calls, do the same.
+3. **Honeypot field names must dodge browser autofill.** The hidden spam
+   field is checked server-side; if its name matches an autofill heuristic
+   (`website`, `url`, `homepage`), browsers silently fill it and real
+   customers are rejected with a fake success. The default (`tg_verify`) is
+   safe; if you rename it, test in a real browser with saved autofill data.
+4. **Rate limits are per IP.** Households and offices share one public IP,
+   so `orders_per_hour_per_ip` (default 10) must be generous. A too-tight
+   limit looks like random 429s at checkout.
+
+The full go-live runbook and a troubleshooting table live in
+[docs/deployment.md](docs/deployment.md).
+
 ## Security model
 
 - Availability endpoint: read-only, no PII, CORS-locked, rate-limited,
@@ -198,6 +262,16 @@ double-opt-in flow confirms them.
 
 ## Development
 
+**Local testing is the priority**: everything is verifiable before you touch
+a production deployment. The demo harness (`tests/integration/demo.py`)
+runs the full stack — API, hosted order form, Square sandbox checkout,
+notification outbox — on localhost, so you can place orders, replay
+webhooks, and inspect the console without any live credentials. Prefer
+proving a change locally (tests → demo harness → dry-run scripts) over
+debugging in production; the troubleshooting table in
+[docs/deployment.md](docs/deployment.md) exists because of the times we
+didn't.
+
 ```bash
 uv sync --group dev
 uv run python -m pytest          # full suite (unit + API integration)
@@ -210,12 +284,30 @@ Tests use `httpx.MockTransport` for the Square rail and FastAPI's
 
 ## Roadmap
 
+- [x] Confirmation emails (recovery notifier, SMTP backend)
+- [x] Notification routes (Discord, generic webhook, file)
 - [ ] `publish` command: generate drops from a schedule source with notice rules
 - [ ] Delivery fulfillment (v1.5): addresses, zones, tiered fees
 - [ ] Storage adapter interface (Postgres)
 - [ ] Additional rails (Stripe, manual Venmo)
-- [ ] Confirmation emails (SMTP2GO)
 - [ ] Extraction to a standalone open-source repository
+
+## Extraction-ready
+
+This package is developed so it can be split out into its own repository at
+any time without untangling history:
+
+- `src/tailgate/` contains **zero instance-specific code** — no vendor
+  names, no hardcoded schedules, no business data. An instance is purely
+  configuration (`tailgate.yaml` + `.env`) plus the consuming static site.
+- Docs, scripts, and example configs stay vendor-agnostic; worked examples
+  live in `docs/examples/` and are labeled as examples.
+- New generic capabilities (notifiers, routes, rails) ship with a config
+  example, a README mention, and test coverage — so the public surface is
+  documented before anyone depends on it.
+
+A future split is then just `git subtree split` of this directory plus
+standalone CI — the docs already stand alone.
 
 ## License
 

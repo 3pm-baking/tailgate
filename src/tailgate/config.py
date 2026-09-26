@@ -125,7 +125,7 @@ class ServerConfig(BaseModel):
     spam: SpamConfig = SpamConfig()
     admin: AdminConfig = AdminConfig()
     base_url: str = ""  # public URL of this service, e.g. https://preorder.example.com
-    site_origin: str = ""  # allowed CORS origin, e.g. https://example.com
+    site_origin: str = ""  # allowed CORS origin, e.g. https://shop.example.com
     db_path: str = "tailgate.db"
     publish_window_days: int = 14  # rolling window for drop generation
 
