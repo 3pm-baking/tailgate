@@ -343,7 +343,11 @@ class TailgateService:
             )
         try:
             payment = await rail.create_payment(
-                order, redirect_url=redirect_url, note=self._fulfillment_note(drop, option, order)
+                order,
+                redirect_url=redirect_url,
+                note=self._fulfillment_note(drop, option, order),
+                item_names={item.slug: item.name for item in drop.items},
+                manage_note=self._manage_note(order),
             )
         except RailError:
             self.storage.update_order_status(order.id, OrderStatus.EXPIRED, at=now)
@@ -428,7 +432,9 @@ class TailgateService:
 
     def _fulfillment_note(self, drop: Drop, option, order: Order) -> str:
         """Fulfillment summary attached to payment line items so the provider's
-        receipt email carries where/when plus the self-service manage link."""
+        receipt email carries where/when. Receipt emails truncate line-item
+        notes hard (~80 chars), so this stays short — the self-service manage
+        pointer rides separately in ``manage_note``."""
         parts = []
         if option.type is FulfillmentType.PICKUP and order.pickup_point_slug:
             point = next(
@@ -439,14 +445,17 @@ class TailgateService:
                 if option.pickup_at is not None:
                     when = f", {option.pickup_at.strftime('%a %b %-d')}"
                     if point.window_start and point.window_end:
-                        when += f" {point.window_start}–{point.window_end}"
+                        when += f" {_clock(point.window_start)}–{_clock(point.window_end)}"
                 parts.append(f"Pickup: {point.label}{when}")
-        if self.config.server.site_origin:
-            parts.append(
-                f"Manage or cancel: {self.config.server.site_origin}"
-                f"/order-status/?ref={order.id}&token={self.status_token(order.id)}"
-            )
         return " ".join(parts)
+
+    def _manage_note(self, order: Order) -> str | None:
+        """Short self-service pointer for the receipt's payment_note line.
+        Uses the tokenless find-my-order page — permanent status tokens never
+        travel by receipt email."""
+        if not self.config.server.site_origin:
+            return None
+        return f"Manage or cancel: {self.config.server.site_origin}/orders/"
 
     def _rail_or_error(self, rail_slug: str | None, ftype: FulfillmentType) -> Rail:
         if rail_slug is None:

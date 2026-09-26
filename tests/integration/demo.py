@@ -65,6 +65,10 @@ def main() -> None:
             },
         },
         "rails": {"square": {"enabled": False}, "cash": {"enabled": True}},
+        "merchant": {
+            "name": "Example Bakery",
+            "contact_email": "mary@example.com",
+        },
         # file backend: recovery emails land in /tmp/tailgate-outbox/ so the
         # find-my-order flow is verifiable locally without an SMTP server
         "notifier": {
@@ -255,12 +259,14 @@ WEST_ASHVILLE_POINT = PickupPoint(
     label="West Asheville Tailgate Market",
     window_start="15:30",
     window_end="18:30",
+    address="718 Haywood Rd., Asheville, NC 28806",
 )
 BLACK_MOUNTAIN_POINT = PickupPoint(
     slug="black-mountain",
     label="Black Mountain Tailgate Market",
     window_start="09:00",
     window_end="12:00",
+    address="First Baptist Church, Black Mountain, NC 28711",
 )
 
 

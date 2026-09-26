@@ -39,12 +39,20 @@ class Rail(abc.ABC):
 
     @abc.abstractmethod
     async def create_payment(
-        self, order: Order, *, redirect_url: str | None = None, note: str | None = None
+        self,
+        order: Order,
+        *,
+        redirect_url: str | None = None,
+        note: str | None = None,
+        item_names: dict[str, str] | None = None,
+        manage_note: str | None = None,
     ) -> PaymentInstructions:
         """Create the payment. ``redirect_url`` (when given) is where the
         provider should send the customer after payment completes. ``note``
         (when given) is a fulfillment summary the provider may attach to the
-        customer-facing receipt."""
+        customer-facing receipt. ``item_names`` maps item slugs to display
+        names for customer-facing surfaces. ``manage_note`` is a short
+        self-service pointer the provider may show on the receipt."""
 
     @abc.abstractmethod
     async def confirm(self, payload: dict[str, Any], order: Order) -> Order:

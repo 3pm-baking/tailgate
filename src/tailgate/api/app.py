@@ -13,12 +13,13 @@ from collections import defaultdict, deque
 from datetime import UTC, datetime
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
 
+from ..ics import order_event_ics
 from ..rails import RailError
 from ..rails.cash import CashRail
 from ..rails.square import SquareRail
@@ -256,6 +257,52 @@ def create_app(config_path=None, config=None) -> FastAPI:
             "cancellable": order.status.value in ("pending", "paid"),
             "cancellation_deadline": cancellation_deadline,
         }
+
+    @app.get("/api/v1/orders/{order_ref}/calendar.ics")
+    def order_calendar(order_ref: str, token: str, request: Request) -> Response:
+        """RFC 5545 event for the order's pickup, so customers can add it to
+        any calendar app. Same bearer-token model as the status endpoint."""
+        guard(request)
+        if service_instance.resolve_status_token(token) != order_ref:
+            raise HTTPException(status_code=403, detail="Invalid link")
+        order = storage.get_order(order_ref)
+        if order is None:
+            raise HTTPException(status_code=404, detail="Order not found")
+        drop = storage.get_drop(order.drop_id)
+        option = (
+            next((o for o in drop.fulfillment_options if o.type == order.fulfillment_type), None)
+            if drop is not None
+            else None
+        )
+        if option is None or option.pickup_at is None:
+            raise HTTPException(status_code=404, detail="No scheduled pickup for this order")
+        point = next((p for p in option.pickup_points if p.slug == order.pickup_point_slug), None)
+        domain = cfg.merchant.domain
+        if not domain and cfg.server.site_origin:
+            from urllib.parse import urlparse
+
+            domain = urlparse(cfg.server.site_origin).hostname or "tailgate.local"
+        try:
+            ics = order_event_ics(
+                order,
+                option,
+                merchant_name=cfg.merchant.name,
+                contact_email=cfg.merchant.contact_email,
+                point_label=point.label if point else (order.pickup_point_slug or ""),
+                point_address=(point.address or "") if point else "",
+                window_start=point.window_start if point else None,
+                window_end=point.window_end if point else None,
+                tz_name=drop.timezone,
+                domain=domain,
+                fulfillment_word=order.fulfillment_type.value,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return Response(
+            content=ics,
+            media_type="text/calendar; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="pickup-{order.id}.ics"'},
+        )
 
     @app.post("/api/v1/orders/lookup")
     async def lookup_orders(request: Request):

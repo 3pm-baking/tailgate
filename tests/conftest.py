@@ -87,6 +87,7 @@ def make_drop(
     *,
     items: tuple[Item, ...] | None = None,
     pickup_cutoff: datetime | None = None,
+    pickup_at: datetime | None = None,
     delivery_cutoff: datetime | None = None,
     item_caps: dict[str, int] | None = None,
     total_cap: int | None = None,
@@ -102,6 +103,7 @@ def make_drop(
         FulfillmentOption(
             type=FulfillmentType.PICKUP,
             cutoff=pickup_cutoff,
+            pickup_at=pickup_at,
             pickup_points=(make_pickup_point(),),
         )
     ]

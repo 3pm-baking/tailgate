@@ -12,6 +12,7 @@ Input formats (see docs/examples/ for a filled-in example):
         events:
           - slug: my-market
             label: My Market
+            address: 123 Main St, Asheville, NC   # optional; calendar LOCATION
             window_start: "15:30"        # pickup window shown to customers
             window_end: "18:30"
             start_date: 2026-09-01
@@ -134,6 +135,7 @@ def build_drop(
                         "label": event["label"],
                         "window_start": event["window_start"],
                         "window_end": event["window_end"],
+                        **({"address": event["address"]} if event.get("address") else {}),
                     }
                 ],
             }

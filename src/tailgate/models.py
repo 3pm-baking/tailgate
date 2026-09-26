@@ -80,6 +80,7 @@ class PickupPoint(BaseModel):
     label: str  # display name, e.g. a market name
     window_start: str | None = None  # ISO time, e.g. "09:00"
     window_end: str | None = None
+    address: str | None = None  # street address for calendar events / maps
 
 
 class DeliveryOption(BaseModel):

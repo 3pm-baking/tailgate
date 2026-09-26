@@ -153,6 +153,48 @@ class TestOrderStatus:
         assert data["pickup_at"] is None
 
 
+class TestOrderCalendar:
+    def test_calendar_with_valid_token(self, client: TestClient, seeded_storage) -> None:
+        from datetime import UTC, datetime
+
+        seeded_storage.upsert_drop(
+            make_drop(
+                "d2",
+                pickup_cutoff=NOW + timedelta(days=2),
+                pickup_at=datetime(2026, 10, 3, 13, 0, tzinfo=UTC),
+            )
+        )
+        body = {**ORDER_BODY, "drop_id": "d2"}
+        created = client.post("/api/v1/orders", json=body).json()
+        response = client.get(
+            f"/api/v1/orders/{created['order_ref']}/calendar.ics",
+            params={"token": created["status_token"]},
+        )
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/calendar")
+        assert "attachment" in response.headers["content-disposition"]
+        text = response.text
+        assert text.startswith("BEGIN:VCALENDAR")
+        assert f"UID:{created['order_ref']}@shop.example.com" in text
+        assert "SUMMARY:" in text
+
+    def test_calendar_bad_token_forbidden(self, client: TestClient, seeded_storage) -> None:
+        created = client.post("/api/v1/orders", json=ORDER_BODY).json()
+        response = client.get(
+            f"/api/v1/orders/{created['order_ref']}/calendar.ics", params={"token": "forged"}
+        )
+        assert response.status_code == 403
+
+    def test_calendar_no_pickup_at_404(self, client: TestClient, seeded_storage) -> None:
+        # conftest drops set no pickup_at — nothing to put on a calendar
+        created = client.post("/api/v1/orders", json=ORDER_BODY).json()
+        response = client.get(
+            f"/api/v1/orders/{created['order_ref']}/calendar.ics",
+            params={"token": created["status_token"]},
+        )
+        assert response.status_code == 404
+
+
 class TestWebhook:
     def test_valid_signature_marks_paid(self, client: TestClient, seeded_storage) -> None:
         created = client.post("/api/v1/orders", json=ORDER_BODY).json()

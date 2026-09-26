@@ -118,6 +118,17 @@ class AdminConfig(BaseModel):
     tailscale_only: bool = False  # bind admin to local interface only
 
 
+class MerchantConfig(BaseModel):
+    """Merchant identity for customer-facing artifacts (calendar events,
+    receipts). Generic: any instance fills in its own name and contact."""
+
+    model_config = ConfigDict(frozen=True)
+
+    name: str = ""  # e.g. the business name shown on calendar events
+    contact_email: str = ""  # customer questions route, e.g. orders@…
+    domain: str = ""  # UID domain for generated calendar events; empty = derive from site_origin
+
+
 class ServerConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -168,6 +179,7 @@ class TailgateConfig(BaseModel):
 
     schema_version: int = SCHEMA_VERSION
     server: ServerConfig = ServerConfig()
+    merchant: MerchantConfig = MerchantConfig()
     orders: OrdersConfig = OrdersConfig()
     rails: RailsConfig = RailsConfig()
     cancellation: CancellationConfig = CancellationConfig()

@@ -47,7 +47,13 @@ class SquareRail(Rail):
         self._client = client
 
     async def create_payment(
-        self, order: Order, *, redirect_url: str | None = None, note: str | None = None
+        self,
+        order: Order,
+        *,
+        redirect_url: str | None = None,
+        note: str | None = None,
+        item_names: dict[str, str] | None = None,
+        manage_note: str | None = None,
     ) -> PaymentInstructions:
         """Create a Square-hosted checkout page for ``order``.
 
@@ -55,12 +61,16 @@ class SquareRail(Rail):
         separate line item so item revenue and fee revenue stay distinct.
         ``redirect_url`` sends the customer back to the merchant's status
         page after payment. ``note`` (fulfillment summary) is attached to
-        each line item so Square's receipt email carries where/when plus
-        the self-service manage link.
+        each line item so Square's receipt email carries where/when.
+        ``item_names`` maps item slugs to display names — Square receipts
+        are customer-facing, so raw slugs must never reach them.
+        ``manage_note`` rides in ``payment_note`` (Square renders it as its
+        own receipt line; line-item notes truncate at ~80 chars).
         """
+        names = item_names or {}
         line_items = [
             {
-                "name": f"{line.item_slug} ({line.unit_name})",
+                "name": f"{names.get(line.item_slug, line.item_slug)} ({line.unit_name})",
                 "quantity": str(line.quantity),
                 "base_price_money": {"amount": line.unit_price_cents, "currency": "USD"},
                 **({"note": note} if note else {}),
@@ -83,7 +93,7 @@ class SquareRail(Rail):
                 "line_items": line_items,
             },
             "checkout_options": {"redirect_url": redirect_url},
-            "payment_note": f"tailgate order {order.id}",
+            "payment_note": manage_note or f"tailgate order {order.id}",
         }
         response = await self._client_or_raise().post(
             "/v2/online-checkout/payment-links", json=body

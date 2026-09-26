@@ -158,7 +158,9 @@ class TestCreateOrder:
         class FailingRail:
             slug = "square"
 
-            async def create_payment(self, order, *, redirect_url=None, note=None):
+            async def create_payment(
+                self, order, *, redirect_url=None, note=None, item_names=None, manage_note=None
+            ):
                 raise RailError("square down")
 
         service.rails["square"] = FailingRail()
