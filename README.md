@@ -168,6 +168,10 @@ Link your "Pre-order" button to the hosted form (`https://preorder.yourdomain.co
 or embed it in an iframe. The availability endpoint is CORS-locked to your
 site's origin (set `server.site_origin`).
 
+To build the pre-order experience directly into your site — availability
+badges, a custom cart, an order-status chip — see
+[docs/frontend.md](docs/frontend.md) for the API consumption guide.
+
 ## Operations
 
 ### Owner console (`/admin`)
