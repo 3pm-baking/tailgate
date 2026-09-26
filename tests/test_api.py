@@ -103,7 +103,7 @@ class TestCreateOrder:
     def test_honeypot_fakes_success_without_storing(
         self, client: TestClient, seeded_storage
     ) -> None:
-        body = {**ORDER_BODY, "website": "spam-bot-fill"}
+        body = {**ORDER_BODY, "tg_verify": "spam-bot-fill"}
         response = client.post("/api/v1/orders", json=body)
         assert response.status_code == 200  # pretend success
         assert len(seeded_storage.list_orders()) == 0  # nothing stored
@@ -303,7 +303,7 @@ class TestHostedForm:
                 "qty:cheesecake:slice": "2",
                 "name": "Bot",
                 "contact": "bot@spam.com",
-                "website": "http://spam.example.com",
+                "tg_verify": "http://spam.example.com",
             },
             follow_redirects=False,
         )

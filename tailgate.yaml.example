@@ -13,10 +13,12 @@ server:
   publish_window_days: 14                     # rolling drop-generation window
   rate_limit:
     requests_per_minute: 30
-    orders_per_hour_per_ip: 3
+    orders_per_hour_per_ip: 10                 # households share one public IP
   spam:
-    honeypot_field: website                   # hidden form field; bots fill it
-    turnstile_enabled: false                  # optional Cloudflare Turnstile
+    honeypot_field: tg_verify                  # hidden form field; bots fill it.
+                                               # name must dodge browser autofill
+                                               # ("website"/"url" get autofilled)
+    turnstile_enabled: false                   # optional Cloudflare Turnstile
   admin:
     tailscale_only: false                     # true = admin reachable via Tailscale only
 
@@ -39,6 +41,31 @@ rails:
 cancellation:
   self_service: true
   deadline: at_cutoff                         # orders AND cancellations close together
+
+notifier:
+  # transactional email: order-link recovery ("find my order")
+  enabled: false
+  backend: none                               # "none" | "smtp" | "file" (dev: writes to outbox_dir)
+  # host: mail.smtp2go.com
+  # port: 587
+  # username/password come from env: SMTP2GO_USERNAME, SMTP2GO_PASSWORD
+  # from_addr: orders@yourdomain.com
+  # reply_to: you@yourdomain.com
+  recovery_token_hours: 24                    # recovery links expire after this
+  lookup_emails_per_contact_per_hour: 3       # anti spam-relay cap
+
+notifications:
+  # broadcast fanout on order lifecycle events (created/paid/canceled/fulfilled)
+  routes: []
+  # - type: discord                            # rich embed card via webhook
+  #   enabled: true
+  #   url: ""                                 # from env DISCORD_WEBHOOK_URL, or here
+  # - type: webhook                            # generic JSON POST to any consumer
+  #   enabled: false
+  #   url: ""
+  # - type: file                               # dev/demo: write payloads to outbox_dir
+  #   enabled: false
+  #   outbox_dir: /tmp/tailgate-notifications
 
 newsletter:
   enabled: false

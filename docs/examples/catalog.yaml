@@ -1,0 +1,20 @@
+# Example catalog for seed_drops.py — what is on offer, with capacity policy.
+# Prices are in cents. `whole_multiplier` is optional: for any item whose unit
+# is "slice", a second "whole" unit is added at price * multiplier (the
+# whole-product premium over per-slice pricing).
+item_cap: 6                    # max orders per item per drop
+total_cap: 100                 # max orders per drop
+whole_multiplier: 9
+items:
+  - slug: cheesecake
+    name: Cheesecake
+    unit: slice
+    price_cents: 600
+  - slug: apple-cake
+    name: Apple Cake
+    unit: slice
+    price_cents: 500
+  - slug: poppy-roll
+    name: Poppy Roll
+    unit: each
+    price_cents: 800

@@ -1,19 +1,48 @@
-"""Seed production drops into tailgate from the real market registry.
+"""Seed drops into tailgate from a schedule YAML and a catalog YAML.
 
-Reads data/markets/registry.yaml for market schedules (weekly/biweekly,
-exclude/extra dates) and the site product YAMLs + recipe sale units for the
-catalog, then POSTs each drop to the admin API.
+This is the programmatic path for drop generation: drops are plain JSON, so a
+scheduled script can rebuild them from whatever schedule source you already
+run. The script reads two YAML files, builds one drop per upcoming event date,
+and POSTs each to the admin API.
 
-Usage (from the repo root, on the Mac or the Pi):
+Input formats (see docs/examples/ for a filled-in example):
 
-    uv run python tailgate/scripts/seed_drops.py \
-        --base-url https://order.example.com \
+    schedule.yaml — recurring selling events:
+        timezone: America/New_York
+        events:
+          - slug: my-market
+            label: My Market
+            window_start: "15:30"        # pickup window shown to customers
+            window_end: "18:30"
+            start_date: 2026-09-01
+            end_date: 2026-12-15
+            frequency: {interval_weeks: 1, offset_weeks: 0}
+            exclude_dates: [2026-11-25]
+            extra_dates: [2026-12-22]
+
+    catalog.yaml — what is on offer, with capacity policy:
+        item_cap: 6
+        total_cap: 100
+        whole_multiplier: 9              # optional: adds a "whole" unit at
+                                         # price * multiplier for "slice" items
+        items:
+          - slug: cheesecake
+            name: Cheesecake
+            unit: slice
+            price_cents: 600
+
+Usage:
+
+    python scripts/seed_drops.py \
+        --schedule docs/examples/schedule.yaml \
+        --catalog docs/examples/catalog.yaml \
+        --base-url https://preorder.yourdomain.com \
         --password "$TAILGATE_ADMIN_PASSWORD" \
-        --weeks 4 --cutoff-hours 24
+        --weeks 4 --cutoff-hours 48
 
 Dry run first (prints drops, posts nothing):
 
-    uv run python tailgate/scripts/seed_drops.py --dry-run --weeks 4
+    python scripts/seed_drops.py --schedule ... --catalog ... --dry-run
 """
 
 from __future__ import annotations
@@ -22,6 +51,7 @@ import argparse
 import json
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -29,27 +59,9 @@ from zoneinfo import ZoneInfo
 
 import yaml
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-TZ = ZoneInfo("America/New_York")
 
-# registry key -> pickup point shown to customers
-MARKETS = {
-    "west-asheville": {
-        "slug": "west-asheville",
-        "label": "West Asheville Tailgate Market",
-    },
-    "black-mountain-main": {
-        "slug": "black-mountain",
-        "label": "Black Mountain Tailgate Market",
-    },
-}
-
-DEFAULT_ITEM_CAP = 6
-DEFAULT_TOTAL_CAP = 100
-
-
-def market_dates(schedule: dict, within: date) -> list[date]:
-    """Market dates on or after `within`, honoring frequency/exclude/extra."""
+def event_dates(schedule: dict, within: date) -> list[date]:
+    """Event dates on or after `within`, honoring frequency/exclude/extra."""
     start = date.fromisoformat(str(schedule["start_date"]))
     end = date.fromisoformat(str(schedule["end_date"]))
     interval = int(schedule.get("frequency", {}).get("interval_weeks", 1))
@@ -57,7 +69,6 @@ def market_dates(schedule: dict, within: date) -> list[date]:
     excluded = {date.fromisoformat(str(d)) for d in schedule.get("exclude_dates", [])}
     extra = sorted(date.fromisoformat(str(d)) for d in schedule.get("extra_dates", []))
 
-    # anchor: first scheduled occurrence matching the offset
     anchor = start + timedelta(weeks=offset)
     dates = []
     d = anchor
@@ -69,65 +80,48 @@ def market_dates(schedule: dict, within: date) -> list[date]:
     return sorted(set(dates))
 
 
-def load_catalog() -> dict[str, dict]:
-    """slug -> {name, unit, price_cents} from site products + recipe sale units."""
-    sale_units: dict[str, str] = {}
-    for recipe_file in (REPO_ROOT / "data" / "recipes").glob("*.yaml"):
-        recipe = yaml.safe_load(recipe_file.read_text()) or {}
-        if recipe.get("name") and recipe.get("sale_unit"):
-            sale_units[recipe["name"]] = recipe["sale_unit"]
-
-    catalog: dict[str, dict] = {}
-    products_dir = REPO_ROOT / "site" / "content" / "products"
-    for product_file in sorted(products_dir.glob("*/*.yml")):
-        product = yaml.safe_load(product_file.read_text()) or {}
-        slug, title, price = product.get("slug"), product.get("title"), product.get("price")
-        if not slug or not title or price is None:
-            continue
-        catalog[slug] = {
-            "name": title,
-            "unit": sale_units.get(title, "each"),
-            "price_cents": int(round(float(price) * 100)),
-        }
-    return catalog
-
-
 def build_drop(
-    drop_id: str, market: dict, market_day: date, catalog: dict, *, cutoff_hours: int
+    drop_id: str,
+    event: dict,
+    event_day: date,
+    catalog: dict,
+    *,
+    cutoff_hours: int,
+    timezone: str,
 ) -> dict:
+    tz = ZoneInfo(timezone)
     pickup_at = datetime.combine(
-        market_day,
-        datetime.strptime(MARKET_TIMES[market["slug"]][0], "%H:%M").time(),
-        tzinfo=TZ,
+        event_day, datetime.strptime(event["window_start"], "%H:%M").time(), tzinfo=tz
     )
     cutoff = pickup_at - timedelta(hours=cutoff_hours)
     items = []
-    for slug, product in catalog.items():
+    for entry in catalog["items"]:
         units = [
             {
-                "name": product["unit"],
-                "price_cents": product["price_cents"],
+                "name": entry["unit"],
+                "price_cents": entry["price_cents"],
                 "price_source": "retail",
                 "fulfillment_types": ["pickup"],
             }
         ]
-        if product["unit"] == "slice":
+        multiplier = catalog.get("whole_multiplier")
+        if multiplier and entry["unit"] == "slice":
             units.append(
                 {
                     "name": "whole",
-                    "price_cents": product["price_cents"] * 9,
+                    "price_cents": entry["price_cents"] * int(multiplier),
                     "price_source": "wholesale",
                     "fulfillment_types": ["pickup", "delivery"],
                 }
             )
-        items.append({"slug": slug, "name": product["name"], "units": units})
+        items.append({"slug": entry["slug"], "name": entry["name"], "units": units})
     return {
         "id": drop_id,
-        "timezone": str(TZ),
+        "timezone": timezone,
         "items": items,
         "capacity": {
-            "item_caps": {slug: DEFAULT_ITEM_CAP for slug in catalog},
-            "total_cap": DEFAULT_TOTAL_CAP,
+            "item_caps": {e["slug"]: int(catalog.get("item_cap", 6)) for e in catalog["items"]},
+            "total_cap": int(catalog.get("total_cap", 100)),
         },
         "fulfillment_options": [
             {
@@ -136,23 +130,15 @@ def build_drop(
                 "pickup_at": pickup_at.isoformat(),
                 "pickup_points": [
                     {
-                        "slug": market["slug"],
-                        "label": market["label"],
-                        "window_start": MARKET_TIMES[market["slug"]][0],
-                        "window_end": MARKET_TIMES[market["slug"]][1],
+                        "slug": event["slug"],
+                        "label": event["label"],
+                        "window_start": event["window_start"],
+                        "window_end": event["window_end"],
                     }
                 ],
             }
         ],
     }
-
-
-# market slug -> (window_start, window_end); registry is the source of truth
-# for dates, this maps to the pickup-point display windows
-MARKET_TIMES = {
-    "west-asheville": ("15:30", "18:30"),
-    "black-mountain": ("09:00", "12:00"),
-}
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -191,33 +177,42 @@ def post_drop(base_url: str, cookie: str, drop: dict) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base-url", default="http://127.0.0.1:8010")
+    parser.add_argument("--schedule", required=True, help="schedule YAML path")
+    parser.add_argument("--catalog", required=True, help="catalog YAML path")
+    parser.add_argument("--base-url", default="http://127.0.0.1:8000")
     parser.add_argument("--password", default="")
     parser.add_argument("--weeks", type=int, default=4, help="how many days ahead to seed")
     parser.add_argument("--cutoff-hours", type=int, default=48)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 
-    registry = yaml.safe_load((REPO_ROOT / "data" / "markets" / "registry.yaml").read_text())
-    catalog = load_catalog()
-    if not catalog:
-        print("ERROR: empty catalog — check site/content/products/", file=sys.stderr)
+    schedule = yaml.safe_load(Path(args.schedule).read_text())
+    catalog = yaml.safe_load(Path(args.catalog).read_text())
+    if not catalog.get("items"):
+        print(f"ERROR: empty catalog — check {args.catalog}", file=sys.stderr)
         return 1
 
+    timezone = schedule.get("timezone", "UTC")
     horizon = date.today() + timedelta(days=args.weeks)
     drops = []
-    for registry_key, market in MARKETS.items():
-        schedule = registry["markets"][registry_key]["schedule"]
-        for market_day in market_dates(schedule, date.today()):
-            if market_day > horizon:
+    for event in schedule["events"]:
+        for event_day in event_dates(event, date.today()):
+            if event_day > horizon:
                 continue
-            drop_id = f"{market_day.isoformat()}-{market['slug']}"
+            drop_id = f"{event_day.isoformat()}-{event['slug']}"
             drops.append(
-                build_drop(drop_id, market, market_day, catalog, cutoff_hours=args.cutoff_hours)
+                build_drop(
+                    drop_id,
+                    event,
+                    event_day,
+                    catalog,
+                    cutoff_hours=args.cutoff_hours,
+                    timezone=timezone,
+                )
             )
 
     if not drops:
-        print("No upcoming market dates in the registry window.")
+        print("No upcoming event dates in the schedule window.")
         return 0
 
     for drop in drops:
@@ -246,6 +241,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    import urllib.parse
-
     sys.exit(main())

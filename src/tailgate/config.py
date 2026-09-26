@@ -19,13 +19,16 @@ class RateLimitConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     requests_per_minute: int = 30
-    orders_per_hour_per_ip: int = 3
+    # households share one public IP — keep the order budget generous
+    orders_per_hour_per_ip: int = 10
 
 
 class SpamConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
-    honeypot_field: str = "website"  # hidden field; bots fill it, humans don't
+    # name must dodge browser autofill heuristics: "website"/"url"/"homepage"
+    # get silently autofilled, rejecting real customers
+    honeypot_field: str = "tg_verify"
     turnstile_enabled: bool = False
     turnstile_secret: str | None = None
 

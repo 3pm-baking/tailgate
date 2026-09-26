@@ -37,7 +37,9 @@ def client(app) -> TestClient:
 
 @pytest.fixture()
 def seeded(config, storage):
-    storage.upsert_drop(make_drop("d1", pickup_cutoff=NOW + timedelta(days=2)))
+    storage.upsert_drop(
+        make_drop("d1", pickup_cutoff=NOW + timedelta(days=2), item_caps={"cheesecake": 20})
+    )
     return storage
 
 
@@ -103,13 +105,13 @@ class TestIpSpoofResistance:
 
 class TestPerIpOrderCeiling:
     def test_orders_per_hour_enforced(self, client: TestClient, seeded) -> None:
-        """orders_per_hour_per_ip=3 (default): the 4th order from one IP is 429."""
+        """orders_per_hour_per_ip=10 (default): the 11th order from one IP is 429."""
         codes = []
-        for i in range(4):
+        for i in range(11):
             body = {**ORDER_BODY, "contact": f"c{i}@example.com", "name": f"C{i}"}
             codes.append(client.post("/api/v1/orders", json=body).status_code)
-        assert codes[:3] == [201, 201, 201]
-        assert codes[3] == 429
+        assert codes[:10] == [201] * 10
+        assert codes[10] == 429
 
 
 class TestPerCustomerCeiling:
