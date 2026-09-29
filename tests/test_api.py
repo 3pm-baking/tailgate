@@ -365,3 +365,45 @@ class TestHostedForm:
         created = client.post("/api/v1/orders", json=ORDER_BODY).json()
         response = client.get(f"/order/{created['order_ref']}", params={"token": "forged"})
         assert response.status_code == 401
+
+    def test_status_page_labels_total_as_subtotal(
+        self, config, square_rail, storage, monkeypatch
+    ) -> None:
+        """With tax configured the total is a subtotal: Square adds tax on top."""
+        import tailgate.api.app as app_module
+        from tailgate.rails.cash import CashRail
+
+        monkeypatch.setattr(
+            app_module,
+            "build_rails",
+            lambda cfg: {"square": square_rail, "cash": CashRail()},
+        )
+        taxed = config.model_copy(
+            update={
+                "rails": config.rails.model_copy(
+                    update={"square": config.rails.square.model_copy(update={"tax_percent": 2.0})}
+                )
+            }
+        )
+        client = TestClient(create_app(config=taxed))
+        storage.upsert_drop(make_drop("d1", pickup_cutoff=NOW + timedelta(days=2)))
+
+        created = client.post("/api/v1/orders", json=ORDER_BODY).json()
+        response = client.get(
+            f"/order/{created['order_ref']}", params={"token": created["status_token"]}
+        )
+        assert response.status_code == 200
+        assert "<th>Subtotal</th>" in response.text
+        assert "2.0% added at checkout" in response.text
+        assert "<th>Total</th>" not in response.text
+
+    def test_status_page_omits_tax_note_when_unconfigured(
+        self, client: TestClient, seeded_storage
+    ) -> None:
+        created = client.post("/api/v1/orders", json=ORDER_BODY).json()
+        response = client.get(
+            f"/order/{created['order_ref']}", params={"token": created["status_token"]}
+        )
+        assert response.status_code == 200
+        assert "<th>Subtotal</th>" in response.text
+        assert "added at checkout" not in response.text

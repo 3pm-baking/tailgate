@@ -38,15 +38,22 @@ def event_payload(
     order: Order,
     at: datetime | None = None,
     pickup: dict[str, str] | None = None,
+    tax_percent: float | None = None,
 ) -> dict[str, Any]:
     """Transport-agnostic event payload. ``pickup`` (optional) carries
-    human-readable fulfillment references: {"label", "when"}."""
+    human-readable fulfillment references: {"label", "when"}.
+
+    ``total_cents`` is the pre-tax subtotal: when ``tax_percent`` is set the
+    rail adds tax on top at Square checkout, so the charged total is
+    ``total_cents`` plus that tax and only Square knows the exact figure.
+    """
     return {
         "event": event,
         "order_id": order.id,
         "drop_id": order.drop_id,
         "status": order.status.value,
         "total_cents": order.total_with_fee_cents,
+        "tax_percent": tax_percent,
         "lines": [
             {"item": line.item_slug, "unit": line.unit_name, "qty": line.quantity}
             for line in order.lines
@@ -101,12 +108,18 @@ class DiscordRoute(Route):
         lines = ", ".join(
             f"{line['item']} ({line['unit']}) ×{line['qty']}" for line in payload["lines"]
         )
+        tax_percent = payload.get("tax_percent")
+        tax_line = f" +{tax_percent:g}% tax at checkout" if tax_percent is not None else ""
         embed = {
             "title": EVENT_TITLES.get(payload["event"], payload["event"]),
             "color": 0x1E7D3C if payload["event"] == "order.paid" else 0x8A8A8A,
             "fields": [
                 {"name": "Order", "value": payload["order_id"], "inline": True},
-                {"name": "Total", "value": f"${payload['total_cents'] / 100:.2f}", "inline": True},
+                {
+                    "name": "Subtotal",
+                    "value": f"${payload['total_cents'] / 100:.2f}{tax_line}",
+                    "inline": True,
+                },
                 {"name": "Items", "value": lines or "—"},
                 {"name": "Customer", "value": payload["customer_name"] or "—", "inline": True},
                 {"name": "Pickup", "value": pickup_value(payload), "inline": True},
@@ -176,8 +189,9 @@ def build_routes(config) -> list[Route]:
 class NotificationHub:
     """Fanout: dispatch an event to every enabled route that handles it."""
 
-    def __init__(self, routes: list[Route]) -> None:
+    def __init__(self, routes: list[Route], tax_percent: float | None = None) -> None:
         self.routes = routes
+        self.tax_percent = tax_percent
 
     def dispatch(
         self,
@@ -192,7 +206,7 @@ class NotificationHub:
         on that loop; without a loop (sync callers) it runs on a daemon
         thread with its own loop.
         """
-        payload = event_payload(event, order, at, pickup)
+        payload = event_payload(event, order, at, pickup, tax_percent=self.tax_percent)
         for route in self.routes:
             if not route.handles(event):
                 continue

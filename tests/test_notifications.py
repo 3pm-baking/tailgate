@@ -62,7 +62,26 @@ class TestDiscordRoute:
         body = json.loads(calls[0].content)
         embed = body["embeds"][0]
         assert embed["title"] == "Order paid"
-        assert any(f["name"] == "Total" and f["value"] == "$12.00" for f in embed["fields"])
+        assert any(f["name"] == "Subtotal" and f["value"] == "$12.00" for f in embed["fields"])
+
+    async def test_tax_note_appears_when_configured(self) -> None:
+        calls: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(request)
+            return httpx.Response(204)
+
+        route = DiscordRoute(
+            RouteConfig(type="discord", enabled=True, url="https://discord.com/api/webhooks/x"),
+            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+        payload = event_payload("order.paid", make_order(status="paid"), at=NOW, tax_percent=2.0)
+        assert await route.send(payload) is True
+        embed = json.loads(calls[0].content)["embeds"][0]
+        assert any(
+            f["name"] == "Subtotal" and f["value"] == "$12.00 +2% tax at checkout"
+            for f in embed["fields"]
+        )
 
     async def test_missing_url_fails_soft(self) -> None:
         route = DiscordRoute(RouteConfig(type="discord", enabled=True, url=None))

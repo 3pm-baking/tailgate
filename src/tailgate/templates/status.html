@@ -8,7 +8,10 @@
     {% for line in order.lines %}
       <tr><td>{{ line.item_slug }} ({{ line.unit_name }})</td><td>×{{ line.quantity }}</td></tr>
     {% endfor %}
-    <tr><th>Total</th><th>${{ "%.2f" % (order.total_with_fee_cents / 100) }}</th></tr>
+    <tr><th>Subtotal</th><th>${{ "%.2f" % (order.total_with_fee_cents / 100) }}</th></tr>
+    {% if config.rails.square.tax_percent is not none %}
+      <tr class="muted"><th>Sales tax</th><th>{{ config.rails.square.tax_percent }}% added at checkout</th></tr>
+    {% endif %}
   </table>
   {% if order.pickup_point_slug %}<p class="muted">Pickup: {{ order.pickup_point_slug }}</p>{% endif %}
 

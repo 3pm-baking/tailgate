@@ -8,7 +8,7 @@
   {% for d in drops %} · <a href="/admin/orders?drop_id={{ d.id }}">{{ d.id }}</a>{% endfor %}
 </p>
 <table>
-  <tr><th>Order</th><th>Drop</th><th>Status</th><th>Items</th><th>Total</th><th>Actions</th></tr>
+  <tr><th>Order</th><th>Drop</th><th>Status</th><th>Items</th><th>Subtotal</th><th>Actions</th></tr>
   {% for o in orders %}
   <tr>
     <td>{{ o.id }}</td>

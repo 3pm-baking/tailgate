@@ -67,6 +67,12 @@ with a scratch payment link (create one via the API, `GET /v2/orders/{id}`,
 check `total_tax_money`, then `DELETE` the link) rather than a real
 customer order.
 
+**Totals shown in tailgate are pre-tax.** tailgate never computes the tax,
+so `total_with_fee_cents` is a *subtotal* and the status page, admin table,
+and event payloads label it that way, adding "sales tax added at checkout"
+when a rate is configured. The authoritative charged total is whatever
+Square collects (line items + delivery fee + tax).
+
 **Processing fee:** Square's fee (payment links: 3.3% + 30¢) is deducted
 from the payout, never charged to the buyer, and applies to the full
 charged total including tax. It is not configurable on hosted checkout —
