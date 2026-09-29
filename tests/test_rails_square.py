@@ -69,6 +69,30 @@ class TestCreatePayment:
         items = json_loads(square_transport.calls[0].content)["order"]["line_items"]
         assert all("note" not in item for item in items)
 
+    async def test_pricing_options_omitted_by_default(self, square_rail, square_transport) -> None:
+        await square_rail.create_payment(make_order())
+        assert "pricing_options" not in json_loads(square_transport.calls[0].content)
+
+    async def test_auto_apply_taxes_includes_pricing_options(
+        self, config, square_transport
+    ) -> None:
+        sq = config.rails.square
+        rail = SquareRail(
+            access_token=sq.access_token,
+            location_id=sq.location_id,
+            api_version=sq.api_version,
+            environment=sq.environment,
+            webhook_signature_key=sq.webhook_signature_key,
+            auto_apply_taxes=True,
+            client=httpx.AsyncClient(
+                transport=httpx.MockTransport(square_transport),
+                base_url="https://connect.squareupsandbox.com",
+            ),
+        )
+        await rail.create_payment(make_order())
+        body = json_loads(square_transport.calls[0].content)
+        assert body["pricing_options"] == {"auto_apply_taxes": True}
+
     async def test_api_error_raises_rail_error(self, config) -> None:
         def failing_handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(400, json={"errors": [{"detail": "bad request"}]})
@@ -125,13 +149,45 @@ class TestRefund:
         )
         ref = await square_rail.refund(order)
         assert ref == "R123"
-        body = json_loads(square_transport.calls[0].content)
-        assert body["payment_id"] is None or body["payment_id"] == order.rail_ref
-        assert body["amount_money"]["amount"] == order.total_with_fee_cents
+        lookup, refund = square_transport.calls[0], square_transport.calls[1]
+        assert lookup.url.path.startswith("/v2/payments/")  # charged total first
+        body = json_loads(refund.content)
+        assert body["payment_id"] == order.rail_ref
+        # refunds the charged total (1250 incl. Square-applied tax), not the
+        # checkout total (1200) — under-refunding leaves the tax with the customer
+        assert body["amount_money"]["amount"] == 1250
+
+    async def test_refund_payment_lookup_failure_raises(self, config) -> None:
+        def failing(request: httpx.Request) -> httpx.Response:
+            if request.url.path.startswith("/v2/payments/"):
+                return httpx.Response(404, json={"errors": [{"detail": "no such payment"}]})
+            return httpx.Response(200, json={"refund": {"id": "R123"}})
+
+        rail = SquareRail(
+            access_token="tok",
+            location_id="L1",
+            client=httpx.AsyncClient(
+                transport=httpx.MockTransport(failing),
+                base_url="https://connect.squareupsandbox.com",
+            ),
+        )
+        order = make_order().model_copy(update={"status": OrderStatus.PAID, "rail_ref": "PAY1"})
+        with pytest.raises(RailError, match="payment lookup failed"):
+            await rail.refund(order)
 
     async def test_refund_failure_raises(self, config) -> None:
         def failing(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(400, json={"errors": [{"detail": "already refunded"}]})
+            if request.url.path == "/v2/refunds":
+                return httpx.Response(400, json={"errors": [{"detail": "already refunded"}]})
+            return httpx.Response(
+                200,
+                json={
+                    "payment": {
+                        "id": "PAY1",
+                        "total_money": {"amount": 1250, "currency": "USD"},
+                    }
+                },
+            )
 
         rail = SquareRail(
             access_token="tok",

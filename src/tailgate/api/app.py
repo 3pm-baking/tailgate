@@ -40,6 +40,7 @@ def build_rails(config):
             api_version=sq.api_version,
             environment=sq.environment,
             webhook_signature_key=sq.webhook_signature_key,
+            auto_apply_taxes=sq.auto_apply_taxes,
         )
     rails["cash"] = CashRail()
     return rails

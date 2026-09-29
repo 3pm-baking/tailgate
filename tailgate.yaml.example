@@ -32,6 +32,13 @@ rails:
     enabled: true
     environment: production                   # or "sandbox"
     api_version: "2026-08-19"                 # pinned Square-Version
+    # Collect sales tax on checkout. Passes pricing_options.auto_apply_taxes so
+    # Square applies the location's catalog taxes to the checkout line items
+    # (ad hoc items get no tax otherwise). Requires a tax in the Square
+    # Dashboard at this location with "applies to custom amounts" enabled.
+    # Refunds read the charged total back from the Payments API, so Square's
+    # tax is returned in full.
+    auto_apply_taxes: false
     # access_token + location_id come from env:
     #   SQUARE_ACCESS_TOKEN, SQUARE_WEBHOOK_SIGNATURE_KEY
     # location_id is set per deployment (Square dashboard -> Locations)

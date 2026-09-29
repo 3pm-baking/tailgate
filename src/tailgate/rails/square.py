@@ -37,6 +37,7 @@ class SquareRail(Rail):
         api_version: str = "2026-08-19",
         environment: str = "production",
         webhook_signature_key: str | None = None,
+        auto_apply_taxes: bool = False,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         self.access_token = access_token
@@ -44,6 +45,7 @@ class SquareRail(Rail):
         self.api_version = api_version
         self.base_url = SANDBOX_BASE if environment == "sandbox" else PRODUCTION_BASE
         self.webhook_signature_key = webhook_signature_key
+        self.auto_apply_taxes = auto_apply_taxes
         self._client = client
 
     async def create_payment(
@@ -95,6 +97,11 @@ class SquareRail(Rail):
             "checkout_options": {"redirect_url": redirect_url},
             "payment_note": manage_note or f"tailgate order {order.id}",
         }
+        if self.auto_apply_taxes:
+            # Ad hoc line items get no tax unless the payload asks for it:
+            # this applies the location's eligible catalog taxes (items and
+            # delivery-fee line alike).
+            body["pricing_options"] = {"auto_apply_taxes": True}
         response = await self._client_or_raise().post(
             "/v2/online-checkout/payment-links", json=body
         )
@@ -137,10 +144,11 @@ class SquareRail(Rail):
         return (data.get("order") or {}).get("reference_id")
 
     async def refund(self, order: Order) -> str:
+        amount = await self._charged_amount(order.rail_ref)
         body = {
             "idempotency_key": str(uuid.uuid4()),
             "payment_id": order.rail_ref,
-            "amount_money": {"amount": order.total_with_fee_cents, "currency": "USD"},
+            "amount_money": {"amount": amount, "currency": "USD"},
             "reason": f"tailgate cancellation {order.id}",
         }
         response = await self._client_or_raise().post("/v2/refunds", json=body)
@@ -148,6 +156,21 @@ class SquareRail(Rail):
         if response.status_code >= 400 or "refund" not in data:
             raise RailError(f"square refund failed: {data.get('errors', response.text)}")
         return data["refund"]["id"]
+
+    async def _charged_amount(self, payment_id: str) -> int:
+        """The total the customer actually paid, from the Payments API.
+
+        ``total_with_fee_cents`` alone under-refunds once Square-applied tax
+        rides on top of the checkout total, so refund what was charged.
+        """
+        response = await self._client_or_raise().get(f"/v2/payments/{payment_id}")
+        data = response.json()
+        if response.status_code >= 400:
+            raise RailError(f"square payment lookup failed: {data.get('errors', response.text)}")
+        total = ((data.get("payment") or {}).get("total_money") or {}).get("amount")
+        if total is None:
+            raise RailError(f"square payment {payment_id} returned no total_money")
+        return total
 
     def verify_webhook_signature(self, *, body: bytes, signature: str, url: str) -> bool:
         """Verify Square's HMAC-SHA256 webhook signature.

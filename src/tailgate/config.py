@@ -50,6 +50,11 @@ class SquareRailConfig(BaseModel):
     environment: str = "production"  # or "sandbox"
     api_version: str = "2026-08-19"  # pinned Square-Version
     webhook_signature_key: str | None = None
+    # Pass pricing_options.auto_apply_taxes on payment links: Square applies
+    # the location's catalog taxes to the ad hoc line items (they get no tax
+    # otherwise). Requires the tax to exist in the Square Dashboard with
+    # "applies to custom amounts" enabled.
+    auto_apply_taxes: bool = False
 
 
 class CashRailConfig(BaseModel):

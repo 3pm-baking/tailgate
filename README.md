@@ -18,7 +18,8 @@ customer → your website (widget) → hosted order form → your Square checkou
 Hosted platforms (Shopify + apps, bakery SaaS) charge a platform fee on every
 order — typically 5% + $0.50 *on top of* payment processing (~9% all-in on a
 small order) — and keep your order data in their dashboard. tailgate costs
-nothing beyond payment processing (~2.9% + 30¢ via your own Square account)
+nothing beyond payment processing (~3.3% + 30¢ for payment links, via your
+own Square account)
 and stores every order in your own database, joinable with whatever analytics
 you already run.
 
@@ -79,6 +80,12 @@ other.
    `https://preorder.yourdomain.com/webhooks/square`; note the *signature key*
 4. **Locations**: note the location ID online orders should attach to
 5. **Cash App Pay**: enable in Dashboard → Settings → Checkout (optional)
+
+> **Sales tax:** off by default — tailgate does not add tax itself, and
+> Dashboard taxes don't auto-apply to API payment links. To collect it, set
+> `rails.square.auto_apply_taxes: true` in `tailgate.yaml` and create the
+> tax in the Square Dashboard (with "applies to custom amounts"). See
+> [docs/deployment.md § Sales tax](docs/deployment.md#3-sales-tax).
 
 ### 2. Configure
 

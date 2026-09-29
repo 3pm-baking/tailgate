@@ -186,6 +186,16 @@ def square_calls():
             )
         if request.url.path == "/v2/refunds":
             return httpx2.Response(200, json={"refund": {"id": "REFUND1"}})
+        if request.url.path.startswith("/v2/payments/"):
+            return httpx2.Response(
+                200,
+                json={
+                    "payment": {
+                        "id": request.url.path.split("/")[-1],
+                        "total_money": {"amount": 1200, "currency": "USD"},
+                    }
+                },
+            )
         return httpx2.Response(404, json={"errors": [{"detail": "not found"}]})
 
     handler.calls = calls  # type: ignore[attr-defined]

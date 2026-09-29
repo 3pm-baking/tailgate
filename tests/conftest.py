@@ -211,6 +211,17 @@ def square_transport():
             )
         if request.url.path == "/v2/refunds":
             return httpx.Response(200, json={"refund": {"id": "R123"}})
+        if request.url.path.startswith("/v2/payments/"):
+            # charged total includes Square-applied tax (1250 vs 1200 checkout total)
+            return httpx.Response(
+                200,
+                json={
+                    "payment": {
+                        "id": request.url.path.split("/")[-1],
+                        "total_money": {"amount": 1250, "currency": "USD"},
+                    }
+                },
+            )
         return httpx.Response(404, json={"errors": [{"detail": "not found"}]})
 
     handler.calls = calls  # type: ignore[attr-defined]
