@@ -35,46 +35,37 @@ internal address your proxy sees.
 
 Sales tax is **off by default** and **not** added by tailgate itself:
 checkout charges exactly the item + delivery-fee total
-(`total_with_fee_cents`). Square only applies tax when the API payload says
-so — taxes configured in the Square Dashboard do **not** auto-apply to
-payment links built from ad hoc line items.
+(`total_with_fee_cents`) unless you configure a rate. Two Square mechanisms
+exist and they behave differently on payment links (verified on a real
+account, 2026-09-28):
 
-**To collect tax (option A, implemented):** create the tax in the Square
-Dashboard (Settings → Payments → Sales taxes) with *applies to custom
-amounts* enabled, then set the config flag:
+| Mechanism | Payload | Behavior |
+|---|---|---|
+| **Catalog tax auto-application** (what this instance uses) | `order.taxes: [{percentage, type: ADDITIVE, scope: ORDER}]` | Always applies. The rate is version-controlled in `tailgate.yaml`. |
+| `pricing_options.auto_apply_taxes` | `{"auto_apply_taxes": true}` | **Silently collects nothing** when the Dashboard's *Online pickup sales* override is set to *Not collecting* — verified: order created with `total_tax_money: 0`. Don't rely on it. |
+
+**To collect tax:** set the rate in `tailgate.yaml`:
 
 ```yaml
 rails:
   square:
-    auto_apply_taxes: true   # passes pricing_options: {auto_apply_taxes: true}
+    tax_percent: 2.0        # null/absent = no tax
+    tax_name: NC Sales Tax  # receipt line label
 ```
 
-Square then applies the location's eligible catalog taxes to the checkout
-line items (items and delivery-fee line alike) and shows a tax line on the
-receipt. The rate itself stays in the Square UI; tailgate has no opinion
-about it.
+Square then adds tax on top of the line items (items and delivery-fee line
+alike) and reports it in its tax reports and on the receipt.
 
 **Refunds already handle the added tax.** `SquareRail.refund()` reads the
 charged total from the Payments API (`payment.total_money`) and refunds
 that — not `total_with_fee_cents` — so Square's tax is returned in full
 even though tailgate never computed it.
 
-Alternative policies, if you need per-order control instead:
-
-| Option | How | Trade-offs |
-|---|---|---|
-| **B. Config-driven order tax** | `order.taxes: [{percentage, type: ADDITIVE, scope: ORDER}]` from a `rails.square.tax_percent` field | Rate lives in `tailgate.yaml`; needs a rail change |
-| **C. Tax as a line item** | Compute tax in tailgate, add a "Sales tax" ad hoc line item | No Square-side config; Square reports it as revenue, not tax |
-| **D. Tax-inclusive (`INCLUSIVE`)** | `order.taxes` with `type: INCLUSIVE` | Total unchanged; receipt shows included-tax breakdown |
-| **E. Status quo** | Prices are already tax-inclusive; back-calculate at filing: `revenue × rate / (1 + rate)` | Zero code; tax not shown on receipt; filing math is manual |
-
-**Dashboard-only path:** the *Online delivery and pickup tax overrides*
-(Settings → Payments → Sales taxes) also govern payment links — setting
-*Online pickup sales* to *Apply default rates for pickup sales tax* can
-make checkout collect the location's default tax. Manual destination-based
-rates are **not** supported on payment links. Set the config flag
-regardless: it is what makes the behavior explicit and independent of
-dashboard toggles.
+**Keep a catalog tax configured too** if you also sell in person: the
+in-person POS path uses the Dashboard tax, and the two must agree. Verify
+with a scratch payment link (create one via the API, `GET /v2/orders/{id}`,
+check `total_tax_money`, then `DELETE` the link) rather than a real
+customer order.
 
 **Processing fee:** Square's fee (payment links: 3.3% + 30¢) is deducted
 from the payout, never charged to the buyer, and applies to the full
@@ -82,8 +73,8 @@ charged total including tax. It is not configurable on hosted checkout —
 Square does not support surcharging card payments on payment links, so
 cover it in your prices.
 
-**Sandbox caveat:** tax preview on payment links is unreliable in the
-Square sandbox — verify with a real production link (refund yourself).
+**Sandbox caveat:** tax behavior on payment links differs between sandbox
+and production — verify on a real production link (refund yourself).
 
 Confirm your applicable rate with your state revenue department before
 enabling.
@@ -140,7 +131,7 @@ If any step fails, the table below usually names the cause in one line.
 | Discord card never appears | webhook URL malformed (e.g. a bot token pasted instead) | URL format is `https://discord.com/api/webhooks/<id>/<token>`; test with a direct POST first |
 | Route send fails silently | notification sends are fire-and-forget on a background thread | test the route URL directly (curl/POST), then re-fire the event |
 | Drop creation rejected | cutoff inside the API lead-time floor | seed with `--cutoff-hours 48` or more |
-| Checkout shows no sales tax | `auto_apply_taxes` off and/or the dashboard pickup tax override is "Not collecting" | set `rails.square.auto_apply_taxes: true` and *Online pickup sales* → *Apply default rates* — see §3 |
+| Checkout shows no sales tax | `tax_percent` unset, or a stale config the container didn't reload | set `rails.square.tax_percent`, then `docker compose up -d`; probe with a scratch payment link — see §3 |
 | Admin login loops | password mismatch or cookie rejected (insecure context) | check `TAILGATE_ADMIN_PASSWORD`; admin requires HTTPS in production |
 
 ## Operations notes

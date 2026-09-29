@@ -37,7 +37,8 @@ class SquareRail(Rail):
         api_version: str = "2026-08-19",
         environment: str = "production",
         webhook_signature_key: str | None = None,
-        auto_apply_taxes: bool = False,
+        tax_percent: float | None = None,
+        tax_name: str = "Sales Tax",
         client: httpx.AsyncClient | None = None,
     ) -> None:
         self.access_token = access_token
@@ -45,7 +46,8 @@ class SquareRail(Rail):
         self.api_version = api_version
         self.base_url = SANDBOX_BASE if environment == "sandbox" else PRODUCTION_BASE
         self.webhook_signature_key = webhook_signature_key
-        self.auto_apply_taxes = auto_apply_taxes
+        self.tax_percent = tax_percent
+        self.tax_name = tax_name
         self._client = client
 
     async def create_payment(
@@ -87,21 +89,30 @@ class SquareRail(Rail):
                     "base_price_money": {"amount": order.fee_cents, "currency": "USD"},
                 }
             )
+        order_body: dict[str, Any] = {
+            "location_id": self.location_id,
+            "reference_id": order.id,
+            "line_items": line_items,
+        }
+        if self.tax_percent is not None:
+            # Explicit additive order tax. Preferred over
+            # pricing_options.auto_apply_taxes: Square's dashboard
+            # "online pickup" override can suppress catalog-tax
+            # auto-application on payment links, but never an explicit tax.
+            order_body["taxes"] = [
+                {
+                    "name": self.tax_name,
+                    "percentage": f"{self.tax_percent}",
+                    "type": "ADDITIVE",
+                    "scope": "ORDER",
+                }
+            ]
         body = {
             "idempotency_key": str(uuid.uuid5(uuid.NAMESPACE_URL, f"tailgate:{order.id}")),
-            "order": {
-                "location_id": self.location_id,
-                "reference_id": order.id,
-                "line_items": line_items,
-            },
+            "order": order_body,
             "checkout_options": {"redirect_url": redirect_url},
             "payment_note": manage_note or f"tailgate order {order.id}",
         }
-        if self.auto_apply_taxes:
-            # Ad hoc line items get no tax unless the payload asks for it:
-            # this applies the location's eligible catalog taxes (items and
-            # delivery-fee line alike).
-            body["pricing_options"] = {"auto_apply_taxes": True}
         response = await self._client_or_raise().post(
             "/v2/online-checkout/payment-links", json=body
         )

@@ -20,6 +20,22 @@ class TestLoadConfig:
         assert cfg.rails.cash.enabled is False  # the ghost rule: off by default
         assert cfg.cancellation.deadline == "at_cutoff"
         assert cfg.newsletter.default_checked is False
+        assert cfg.rails.square.tax_percent is None  # no tax unless configured
+        assert cfg.rails.square.tax_name == "Sales Tax"
+
+    def test_tax_percent_parses(self) -> None:
+        cfg = load_config(
+            data={
+                "schema_version": 1,
+                "rails": {"square": {"tax_percent": 2.0, "tax_name": "NC Sales Tax"}},
+            }
+        )
+        assert cfg.rails.square.tax_percent == 2.0
+        assert cfg.rails.square.tax_name == "NC Sales Tax"
+
+    def test_tax_percent_rejects_non_numeric(self) -> None:
+        with pytest.raises((ValidationError, ConfigError)):
+            load_config(data={"schema_version": 1, "rails": {"square": {"tax_percent": "two"}}})
 
     def test_roundtrip_yaml(self, tmp_path: Path) -> None:
         data = {

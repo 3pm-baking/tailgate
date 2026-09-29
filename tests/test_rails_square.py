@@ -69,13 +69,11 @@ class TestCreatePayment:
         items = json_loads(square_transport.calls[0].content)["order"]["line_items"]
         assert all("note" not in item for item in items)
 
-    async def test_pricing_options_omitted_by_default(self, square_rail, square_transport) -> None:
+    async def test_no_tax_by_default(self, square_rail, square_transport) -> None:
         await square_rail.create_payment(make_order())
-        assert "pricing_options" not in json_loads(square_transport.calls[0].content)
+        assert "taxes" not in json_loads(square_transport.calls[0].content)["order"]
 
-    async def test_auto_apply_taxes_includes_pricing_options(
-        self, config, square_transport
-    ) -> None:
+    async def test_tax_percent_adds_additive_order_tax(self, config, square_transport) -> None:
         sq = config.rails.square
         rail = SquareRail(
             access_token=sq.access_token,
@@ -83,15 +81,42 @@ class TestCreatePayment:
             api_version=sq.api_version,
             environment=sq.environment,
             webhook_signature_key=sq.webhook_signature_key,
-            auto_apply_taxes=True,
+            tax_percent=2.0,
+            tax_name="NC Sales Tax",
             client=httpx.AsyncClient(
                 transport=httpx.MockTransport(square_transport),
                 base_url="https://connect.squareupsandbox.com",
             ),
         )
         await rail.create_payment(make_order())
-        body = json_loads(square_transport.calls[0].content)
-        assert body["pricing_options"] == {"auto_apply_taxes": True}
+        taxes = json_loads(square_transport.calls[0].content)["order"]["taxes"]
+        assert taxes == [
+            {
+                "name": "NC Sales Tax",
+                "percentage": "2.0",
+                "type": "ADDITIVE",
+                "scope": "ORDER",
+            }
+        ]
+
+    async def test_zero_percent_still_sends_tax(self, config, square_transport) -> None:
+        """0.0 is an explicit zero-rate tax, distinct from unset (None)."""
+        sq = config.rails.square
+        rail = SquareRail(
+            access_token=sq.access_token,
+            location_id=sq.location_id,
+            api_version=sq.api_version,
+            environment=sq.environment,
+            webhook_signature_key=sq.webhook_signature_key,
+            tax_percent=0.0,
+            client=httpx.AsyncClient(
+                transport=httpx.MockTransport(square_transport),
+                base_url="https://connect.squareupsandbox.com",
+            ),
+        )
+        await rail.create_payment(make_order())
+        taxes = json_loads(square_transport.calls[0].content)["order"]["taxes"]
+        assert taxes[0]["percentage"] == "0.0"
 
     async def test_api_error_raises_rail_error(self, config) -> None:
         def failing_handler(request: httpx.Request) -> httpx.Response:

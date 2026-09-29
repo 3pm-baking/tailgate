@@ -81,10 +81,10 @@ other.
 4. **Locations**: note the location ID online orders should attach to
 5. **Cash App Pay**: enable in Dashboard → Settings → Checkout (optional)
 
-> **Sales tax:** off by default — tailgate does not add tax itself, and
-> Dashboard taxes don't auto-apply to API payment links. To collect it, set
-> `rails.square.auto_apply_taxes: true` in `tailgate.yaml` and create the
-> tax in the Square Dashboard (with "applies to custom amounts"). See
+> **Sales tax:** off by default — tailgate does not add tax itself. To
+> collect it, set `rails.square.tax_percent` (e.g. `2.0`) in `tailgate.yaml`;
+> tailgate sends an explicit additive order tax so the rate is
+> version-controlled and doesn't depend on Square Dashboard toggles. See
 > [docs/deployment.md § Sales tax](docs/deployment.md#3-sales-tax).
 
 ### 2. Configure

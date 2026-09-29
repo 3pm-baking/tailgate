@@ -32,13 +32,15 @@ rails:
     enabled: true
     environment: production                   # or "sandbox"
     api_version: "2026-08-19"                 # pinned Square-Version
-    # Collect sales tax on checkout. Passes pricing_options.auto_apply_taxes so
-    # Square applies the location's catalog taxes to the checkout line items
-    # (ad hoc items get no tax otherwise). Requires a tax in the Square
-    # Dashboard at this location with "applies to custom amounts" enabled.
-    # Refunds read the charged total back from the Payments API, so Square's
+    # Sales tax collected on top of the order total, as a percent (e.g. 2.0).
+    # Sent as an explicit additive order tax, so the rate is version-controlled
+    # here instead of living in the Square Dashboard: Square's "online pickup"
+    # tax override can silently suppress catalog-tax auto-application on
+    # payment links, but never an explicit order tax. Omit (or null) for no
+    # tax. Refunds read the charged total back from the Payments API, so the
     # tax is returned in full.
-    auto_apply_taxes: false
+    tax_percent: null
+    tax_name: Sales Tax        # label on the receipt tax line
     # access_token + location_id come from env:
     #   SQUARE_ACCESS_TOKEN, SQUARE_WEBHOOK_SIGNATURE_KEY
     # location_id is set per deployment (Square dashboard -> Locations)

@@ -50,11 +50,13 @@ class SquareRailConfig(BaseModel):
     environment: str = "production"  # or "sandbox"
     api_version: str = "2026-08-19"  # pinned Square-Version
     webhook_signature_key: str | None = None
-    # Pass pricing_options.auto_apply_taxes on payment links: Square applies
-    # the location's catalog taxes to the ad hoc line items (they get no tax
-    # otherwise). Requires the tax to exist in the Square Dashboard with
-    # "applies to custom amounts" enabled.
-    auto_apply_taxes: bool = False
+    # Sales tax collected on top of the order total, as a percent (e.g. 2.0).
+    # None = no tax. Sent as an explicit additive order tax, so the rate is
+    # version-controlled here rather than living in the Square Dashboard —
+    # Square's "online pickup" tax override can silently suppress catalog-tax
+    # auto-application on payment links, but not an explicit order tax.
+    tax_percent: float | None = None
+    tax_name: str = "Sales Tax"
 
 
 class CashRailConfig(BaseModel):
