@@ -6,6 +6,7 @@ from datetime import timedelta
 
 import pytest
 
+from tailgate.config import load_config
 from tailgate.models import FulfillmentOption, FulfillmentType, OrderStatus, PickupPoint
 from tailgate.service import OrderError
 
@@ -232,6 +233,46 @@ class TestAvailability:
         opt = data["drops"][0]["fulfillment_options"][0]
         assert opt["status"] == "closed"
         assert opt["next_open_drop_id"] == "d2"  # the next open drop
+
+    async def test_tax_and_newsletter_flags_published(self, service) -> None:
+        """A static front end cannot know the tax rate or whether opt-in is on
+        unless the API publishes both, so it would render its pre-tax sum as
+        "Total" and silently hide the newsletter checkbox. Both keys must
+        always be present (never omitted) so clients can branch on them."""
+        seed_drop(service)
+        data = service.availability(now=NOW)
+        assert "tax_percent" in data
+        assert data["tax_percent"] is None  # fixture config sets no tax
+        assert "newsletter_enabled" in data
+        assert data["newsletter_enabled"] is True  # fixture config enables it
+
+    async def test_tax_percent_reflects_config(self, storage, square_rail) -> None:
+        from tailgate.rails.cash import CashRail
+        from tailgate.service import TailgateService
+
+        taxed = load_config(
+            data={
+                "schema_version": 1,
+                "server": {
+                    "db_path": str(storage.path),
+                    "base_url": "https://preorder.example.com",
+                    "site_origin": "https://shop.example.com",
+                    "admin": {"password": "p", "session_secret": "s"},
+                },
+                "rails": {
+                    "square": {
+                        "enabled": True,
+                        "access_token": "t",
+                        "location_id": "L",
+                        "webhook_signature_key": "k",
+                        "tax_percent": 2.0,
+                    }
+                },
+            }
+        )
+        service = TailgateService(taxed, storage, {"square": square_rail, "cash": CashRail()})
+        service.storage.upsert_drop(make_drop("d1", pickup_cutoff=NOW + timedelta(days=2)))
+        assert service.availability(now=NOW)["tax_percent"] == 2.0
 
     async def test_pickup_at_and_windows_exposed(self, service) -> None:
         pickup_at = NOW + timedelta(days=2, hours=6)

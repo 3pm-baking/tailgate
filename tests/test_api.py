@@ -13,6 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tailgate.api.app import create_app
+from tailgate.models import Item
 
 from .conftest import (
     NOW,
@@ -151,6 +152,68 @@ class TestOrderStatus:
         assert data["drop_id"] == "d1"
         # conftest drops set no pickup_at
         assert data["pickup_at"] is None
+
+    def test_status_carries_human_names_not_just_slugs(
+        self, client: TestClient, seeded_storage
+    ) -> None:
+        """The status page must never have to print a slug.
+
+        A client that builds display names from /availability degrades to
+        `Pickup: west-asheville` and `german-cheesecake` exactly when
+        availability is unreachable or the drop has aged out of the publish
+        window — which is when a customer opens their receipt. So the pickup
+        label and the per-line item names travel with the order itself.
+        """
+        created = client.post("/api/v1/orders", json=ORDER_BODY).json()
+        data = client.get(
+            f"/api/v1/orders/{created['order_ref']}", params={"token": created["status_token"]}
+        ).json()
+
+        assert data["pickup_point"] == "west-asheville"  # slug still present
+        assert data["pickup_label"] == "West Asheville Tailgate Market"  # and the label
+        line = data["lines"][0]
+        assert line["item_slug"] == "cheesecake"
+        assert line["item_name"] == "Cheesecake"
+
+    def test_status_publishes_tax_percent(self, client: TestClient, seeded_storage) -> None:
+        """The API has no way to tell a client its pre-tax sum is a subtotal
+        without this field, so the cart and status page label it 'Total' and
+        under-quote the customer whenever tax is configured."""
+        created = client.post("/api/v1/orders", json=ORDER_BODY).json()
+        data = client.get(
+            f"/api/v1/orders/{created['order_ref']}", params={"token": created["status_token"]}
+        ).json()
+        assert "tax_percent" in data
+        assert data["tax_percent"] is None  # untaxed fixture
+
+    def test_status_names_survive_a_renamed_item(self, client: TestClient, storage) -> None:
+        """Names resolve at read time, so a later rename reaches old orders."""
+        from .conftest import slice_unit
+
+        renamed = Item(slug="apple-streusel", name="Apfelstreusel", units=(slice_unit(),))
+        storage.upsert_drop(
+            make_drop("d1", pickup_cutoff=NOW + timedelta(days=2), items=(renamed,))
+        )
+        body = {
+            **ORDER_BODY,
+            "lines": [{"item": "apple-streusel", "unit": "slice", "quantity": 1}],
+        }
+        created = client.post("/api/v1/orders", json=body).json()
+
+        # catalog rename after the order was placed
+        storage.upsert_drop(
+            make_drop(
+                "d1",
+                pickup_cutoff=NOW + timedelta(days=2),
+                items=(Item(slug="apple-streusel", name="Apfel Streusel", units=(slice_unit(),)),),
+            )
+        )
+
+        data = client.get(
+            f"/api/v1/orders/{created['order_ref']}", params={"token": created["status_token"]}
+        ).json()
+        assert data["lines"][0]["item_slug"] == "apple-streusel"  # stored slug is stable
+        assert data["lines"][0]["item_name"] == "Apfel Streusel"  # name is current
 
 
 class TestOrderCalendar:

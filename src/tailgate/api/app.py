@@ -233,6 +233,8 @@ def create_app(config_path=None, config=None) -> FastAPI:
         # cutoff and the refund floor)
         cancellation_deadline = None
         pickup_at = None
+        pickup_label = None
+        item_names: dict[str, str] = {}
         drop = storage.get_drop(order.drop_id)
         if drop is not None:
             from ..cutoff import cancellation_deadline as compute_deadline
@@ -248,16 +250,37 @@ def create_app(config_path=None, config=None) -> FastAPI:
             )
             if option is not None and option.pickup_at is not None:
                 pickup_at = option.pickup_at.isoformat()
+            if option is not None:
+                point = next(
+                    (p for p in option.pickup_points if p.slug == order.pickup_point_slug),
+                    None,
+                )
+                if point is not None:
+                    pickup_label = point.label
+            item_names = {item.slug: item.name for item in drop.items}
+        # Human-readable names travel with the order, resolved at read time so a
+        # rename in the catalog shows up on old orders. A client that had to
+        # build these names from /availability would degrade to printing raw
+        # slugs (`Pickup: west-asheville`) whenever availability is unreachable
+        # or the drop has aged out of the publish window — which is exactly
+        # when a customer opens their receipt.
+        lines = []
+        for line in order.lines:
+            payload = line.model_dump()
+            payload["item_name"] = item_names.get(line.item_slug, line.item_slug)
+            lines.append(payload)
         return {
             "order_ref": order.id,
             "status": order.status.value,
-            "lines": [line.model_dump() for line in order.lines],
+            "lines": lines,
             "total_cents": order.total_with_fee_cents,
             "drop_id": order.drop_id,
             "pickup_point": order.pickup_point_slug,
+            "pickup_label": pickup_label,
             "pickup_at": pickup_at,
             "cancellable": order.status.value in ("pending", "paid"),
             "cancellation_deadline": cancellation_deadline,
+            "tax_percent": cfg.rails.square.tax_percent,
         }
 
     @app.get("/api/v1/orders/{order_ref}/calendar.ics")

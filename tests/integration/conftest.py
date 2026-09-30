@@ -97,8 +97,11 @@ def journey_drop(
             type=FulfillmentType.PICKUP,
             cutoff=cutoff,
             pickup_points=(
-                PickupPoint(slug="west-asheville", label="West Asheville Tailgate"),
-                PickupPoint(slug="black-mountain", label="Black Mountain Tailgate"),
+                # Labels must match the site's market names (…Tailgate Market):
+                # the status page resolves a pickup point to an address by
+                # looking this exact string up in its baked markets map.
+                PickupPoint(slug="west-asheville", label="West Asheville Tailgate Market"),
+                PickupPoint(slug="black-mountain", label="Black Mountain Tailgate Market"),
             ),
         )
     ]

@@ -161,7 +161,14 @@ class TailgateService:
 
     # -- availability ------------------------------------------------------
     def availability(self, now: datetime | None = None) -> dict:
-        """Public availability snapshot: open drops, items, remaining counts."""
+        """Public availability snapshot: open drops, items, remaining counts.
+
+        Also carries the two instance-policy facts a client cannot otherwise
+        know, so a static front end never has to bake its own copy: the sales
+        tax rate collected on top of the line-item sum, and whether newsletter
+        opt-in is available. Without the rate a cart renders its pre-tax sum as
+        "Total", which understates what the customer is actually charged.
+        """
         now = now or datetime.now(UTC)
         drops = self.storage.list_drops()
         out = []
@@ -230,7 +237,12 @@ class TailgateService:
                     "fulfillment_options": options,
                 }
             )
-        return {"generated_at": now.isoformat(), "drops": out}
+        return {
+            "generated_at": now.isoformat(),
+            "tax_percent": self.config.rails.square.tax_percent,
+            "newsletter_enabled": self.config.newsletter.enabled,
+            "drops": out,
+        }
 
     # -- order creation ----------------------------------------------------
     async def create_order(
