@@ -31,6 +31,10 @@ class Storage(abc.ABC):
     @abc.abstractmethod
     def list_drops(self, *, open_only: bool = False, now: Any = None) -> list[Drop]: ...
 
+    @abc.abstractmethod
+    def delete_drop(self, drop_id: str) -> None:
+        """Delete a drop. Must raise DropInUseError if the drop has orders."""
+
     # -- orders ------------------------------------------------------------
     @abc.abstractmethod
     def create_order(self, order: Order) -> None: ...

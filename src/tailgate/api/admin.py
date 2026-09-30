@@ -114,7 +114,15 @@ def register_admin_routes(
     async def drops_page(request: Request):
         require_admin(request)
         drops = storage.list_drops()
-        return templates.TemplateResponse(request, "admin/drops.html", {"drops": drops})
+        # Order counts drive whether the delete button is offered: a drop with
+        # orders cannot be deleted, so the console says so up front instead of
+        # letting the owner click into a 409.
+        order_counts: dict[str, int] = {}
+        for drop in drops:
+            order_counts[drop.id] = len(storage.list_orders(drop_id=drop.id))
+        return templates.TemplateResponse(
+            request, "admin/drops.html", {"drops": drops, "order_counts": order_counts}
+        )
 
     @router.post("/drops")
     async def upsert_drop(request: Request):
@@ -139,5 +147,32 @@ def register_admin_routes(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         storage.upsert_drop(drop)
         return {"ok": True, "drop_id": drop.id}
+
+    @router.post("/drops/{drop_id}/delete")
+    async def delete_drop(drop_id: str, request: Request):
+        """Delete a drop — the cleanup path for strays.
+
+        Strays exist because anything seeded into production for testing is
+        customer-visible the moment it lands, and a drop with multiple pickup
+        points renders one card per point, so a single test drop can look like
+        several duplicates. This replaces a manual ``DELETE FROM tg_drops``
+        against the container's database, which had no guard: a mis-typed id,
+        or a drop someone had actually ordered from, went through silently.
+
+        POST rather than DELETE to match the console's form-based mutations
+        (session cookie is SameSite=lax, so a cross-site DELETE isn't
+        usefully protected anyway).
+        """
+        require_admin(request)
+        from ..storage.sqlite import DropInUseError
+
+        if storage.get_drop(drop_id) is None:
+            raise HTTPException(status_code=404, detail=f"No such drop: {drop_id}")
+        try:
+            storage.delete_drop(drop_id)
+        except DropInUseError as exc:
+            # 409: the request was well-formed but conflicts with real data.
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {"ok": True, "deleted": drop_id}
 
     app.include_router(router)

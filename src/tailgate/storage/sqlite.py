@@ -19,6 +19,11 @@ from ..capacity import check_capacity
 from ..cutoff import check_cutoff
 from ..models import Drop, Order, OrderLine, OrderStatus
 
+
+class DropInUseError(ValueError):
+    """Refusing to delete a drop that has orders — those are real customers."""
+
+
 MIGRATIONS: list[str] = [
     # 1 — initial schema
     """
@@ -129,6 +134,30 @@ class SQLiteStorage:
                 if any(check_cutoff(d, o.type, now).open for o in d.fulfillment_options)
             ]
         return drops
+
+    def delete_drop(self, drop_id: str) -> None:
+        """Remove a drop. Refuses when the drop has any orders.
+
+        Drops are normally created by the seeder, so deleting one is almost
+        always cleanup of a stray that was seeded into production for testing
+        and is now visible to customers. But a drop that someone actually
+        ordered from is real data, not a test — the old manual
+        ``DELETE FROM tg_drops`` gave no such protection. Raise
+        ``DropInUseError`` rather than orphaning orders.
+        """
+        orders = self.list_orders(drop_id=drop_id)
+        if orders:
+            raise DropInUseError(
+                f"drop {drop_id} has {len(orders)} order(s) "
+                f"({', '.join(sorted({o.id for o in orders}))}) and cannot be deleted"
+            )
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("DELETE FROM tg_drops WHERE id = ?", (drop_id,))
+                conn.commit()
+            finally:
+                conn.close()
 
     # -- orders ------------------------------------------------------------
     def create_order(self, order: Order) -> None:

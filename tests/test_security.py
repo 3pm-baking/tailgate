@@ -203,6 +203,92 @@ class TestAdminLoginThrottle:
         assert client.post("/admin/login", data={"password": "x"}).status_code == 429
 
 
+class TestAdminDeleteDrop:
+    """The console's stray-drop cleanup. It mutates customer-visible state, so
+    it is auth-gated and refuses when real orders are attached."""
+
+    @pytest.fixture()
+    def admin(self, client: TestClient) -> TestClient:
+        client.post("/admin/login", data={"password": "test-password"}, follow_redirects=False)
+        return client
+
+    def test_requires_auth(self, client: TestClient, storage) -> None:
+        storage.upsert_drop(make_drop("stray"))
+        response = client.post("/admin/drops/stray/delete")
+        assert response.status_code in (302, 401, 403)
+        assert storage.get_drop("stray") is not None, "an unauthenticated call must not delete"
+
+    def test_deletes_an_unordered_drop(self, admin: TestClient, storage) -> None:
+        storage.upsert_drop(make_drop("stray"))
+        assert admin.post("/admin/drops/stray/delete").status_code == 200
+        assert storage.get_drop("stray") is None
+
+    def test_refuses_a_drop_with_orders(self, admin: TestClient, storage) -> None:
+        from tailgate.models import Order, OrderLine, OrderStatus
+
+        storage.upsert_drop(make_drop("real", pickup_cutoff=NOW + timedelta(days=2)))
+        storage.create_order(
+            Order(
+                id="o1",
+                drop_id="real",
+                fulfillment_type="pickup",
+                pickup_point_slug="west-asheville",
+                lines=(
+                    OrderLine(
+                        item_slug="cheesecake",
+                        unit_name="slice",
+                        quantity=1,
+                        unit_price_cents=600,
+                    ),
+                ),
+                customer_name="J",
+                customer_contact="j@x.com",
+                status=OrderStatus.PAID,
+            )
+        )
+        response = admin.post("/admin/drops/real/delete")
+        assert response.status_code == 409
+        assert "order" in response.json()["detail"].lower()
+        assert storage.get_drop("real") is not None, "a drop with orders must survive"
+
+    def test_unknown_drop_is_404(self, admin: TestClient) -> None:
+        assert admin.post("/admin/drops/never-existed/delete").status_code == 404
+
+    def test_console_offers_delete_only_where_it_is_allowed(
+        self, admin: TestClient, storage
+    ) -> None:
+        """The button should be absent, not merely broken, where deletion
+        would 409 — the console should say why instead of letting the owner
+        click into a refusal."""
+        from tailgate.models import Order, OrderLine, OrderStatus
+
+        storage.upsert_drop(make_drop("stray", pickup_cutoff=NOW + timedelta(days=2)))
+        storage.upsert_drop(make_drop("real", pickup_cutoff=NOW + timedelta(days=2)))
+        storage.create_order(
+            Order(
+                id="o1",
+                drop_id="real",
+                fulfillment_type="pickup",
+                pickup_point_slug="west-asheville",
+                lines=(
+                    OrderLine(
+                        item_slug="cheesecake",
+                        unit_name="slice",
+                        quantity=1,
+                        unit_price_cents=600,
+                    ),
+                ),
+                customer_name="J",
+                customer_contact="j@x.com",
+                status=OrderStatus.PAID,
+            )
+        )
+        html = admin.get("/admin/drops").text
+        assert "/admin/drops/stray/delete" in html
+        assert "/admin/drops/real/delete" not in html
+        assert "1 order" in html
+
+
 class TestBodySizeLimit:
     def test_oversized_body_is_413(self, client: TestClient) -> None:
         response = client.post(

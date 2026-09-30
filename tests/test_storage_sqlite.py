@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import threading
 
+import pytest
+
 from tailgate.models import Order, OrderStatus
-from tailgate.storage.sqlite import SQLiteStorage
+from tailgate.storage.sqlite import DropInUseError, SQLiteStorage
 
 from .conftest import NOW, hours_ahead, make_drop
 
@@ -77,6 +79,49 @@ class TestDrops:
         storage.upsert_drop(make_drop("closed", pickup_cutoff=NOW))
         open_drops = storage.list_drops(open_only=True, now=hours_ahead(1))
         assert [d.id for d in open_drops] == ["open"]
+
+
+class TestDeleteDrop:
+    """Deleting a drop is cleanup for a stray that was seeded into production
+    for testing. The old manual `DELETE FROM tg_drops` had no guard, so a
+    drop someone had actually ordered from could be removed and its orders
+    orphaned."""
+
+    def test_deletes_a_drop_with_no_orders(self, storage: SQLiteStorage) -> None:
+        storage.upsert_drop(make_drop("stray"))
+        storage.delete_drop("stray")
+        assert storage.get_drop("stray") is None
+
+    def test_refuses_when_the_drop_has_an_order(self, storage: SQLiteStorage) -> None:
+        storage.upsert_drop(make_drop("real"))
+        storage.create_order(make_stored_order("o1", "real"))
+        with pytest.raises(DropInUseError) as exc:
+            storage.delete_drop("real")
+        assert "real" in str(exc.value)
+        # the drop AND the order must both survive
+        assert storage.get_drop("real") is not None
+        assert storage.get_order("o1") is not None
+
+    def test_refuses_even_when_every_order_is_canceled(self, storage: SQLiteStorage) -> None:
+        """A canceled order is still a customer's record — it is the audit
+        trail for a refund. Deleting the drop must not take it with them."""
+        storage.upsert_drop(make_drop("real"))
+        storage.create_order(make_stored_order("o1", "real", status=OrderStatus.CANCELED))
+        with pytest.raises(DropInUseError):
+            storage.delete_drop("real")
+        assert storage.get_drop("real") is not None
+
+    def test_orders_for_another_drop_do_not_block(self, storage: SQLiteStorage) -> None:
+        storage.upsert_drop(make_drop("keep"))
+        storage.upsert_drop(make_drop("stray"))
+        storage.create_order(make_stored_order("o1", "keep"))
+        storage.delete_drop("stray")  # must not raise
+        assert storage.get_drop("stray") is None
+        assert storage.get_drop("keep") is not None
+
+    def test_deleting_an_unknown_drop_is_a_no_op(self, storage: SQLiteStorage) -> None:
+        storage.delete_drop("never-existed")  # no raise
+        assert storage.get_drop("never-existed") is None
 
 
 class TestOrders:
