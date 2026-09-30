@@ -24,6 +24,9 @@ dev = [
     "ruff>=0.9",
 ]
 
+[project.scripts]
+tailgate = "tailgate.cli:main"
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

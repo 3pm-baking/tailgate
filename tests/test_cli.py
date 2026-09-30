@@ -1,0 +1,368 @@
+"""CLI tests — the operational surface an owner uses instead of the console.
+
+These matter because the CLI is where someone looks when the console is not
+handy, and a wrong answer there is acted on: deleting a real drop, or reading a
+total that says $0.00.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from datetime import timedelta
+
+import pytest
+
+from tailgate.cli import main
+from tailgate.models import Order, OrderLine, OrderStatus
+
+from .conftest import NOW, make_drop
+
+
+def make_order(
+    order_id: str = "o1",
+    drop_id: str = "d-open",
+    *,
+    status: OrderStatus = OrderStatus.PAID,
+    contact: str = "jane@example.com",
+    created_at=None,
+    paid_at=None,
+    qty: int = 2,
+) -> Order:
+    return Order(
+        id=order_id,
+        drop_id=drop_id,
+        fulfillment_type="pickup",
+        pickup_point_slug="west-asheville",
+        lines=(
+            OrderLine(
+                item_slug="cheesecake", unit_name="slice", quantity=qty, unit_price_cents=600
+            ),
+        ),
+        customer_name="J",
+        customer_contact=contact,
+        status=status,
+        created_at=created_at,
+        paid_at=paid_at,
+    )
+
+
+@pytest.fixture()
+def db(tmp_path, storage):
+    """A storage with one open drop, one closed, and two orders."""
+    storage.upsert_drop(make_drop("d-open", pickup_cutoff=NOW + timedelta(days=3)))
+    storage.upsert_drop(make_drop("d-closed", pickup_cutoff=NOW - timedelta(days=1)))
+    storage.create_order(
+        make_order(
+            "o1",
+            "d-open",
+            created_at=NOW - timedelta(hours=5),
+            paid_at=NOW - timedelta(hours=4),
+        )
+    )
+    storage.create_order(
+        make_order(
+            "o2",
+            "d-open",
+            status=OrderStatus.PENDING,
+            contact="+1 (828) 555-0199",
+            created_at=NOW - timedelta(hours=2),
+        )
+    )
+    return storage
+
+
+@dataclass
+class Result:
+    code: int
+    out: str  # stdout — data, tables
+    err: str  # stderr — problems, refusals
+
+    @property
+    def both(self) -> str:
+        return self.out + self.err
+
+
+def run(storage, *args) -> Result:
+    """Invoke the CLI against the same database file, as an operator would."""
+    import io
+    from contextlib import redirect_stderr, redirect_stdout
+
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        code = main(["--db", str(storage.path), *args])
+    return Result(code, out.getvalue(), err.getvalue())
+
+
+class TestAvailability:
+    def test_lists_open_drops_and_omits_closed(self, db) -> None:
+        result = run(db, "availability")
+        assert result.code == 0
+        assert "d-open" in result.both
+        assert "d-closed" not in result.out
+
+    def test_reports_item_prices_and_remaining(self, db) -> None:
+        result = run(db, "availability")
+        assert result.code == 0
+        assert "$6.00" in result.out  # slice price
+        assert "$45.00" in result.out  # whole price
+
+    def test_json_is_machine_readable(self, db) -> None:
+        result = run(db, "availability", "--json")
+        assert result.code == 0
+        payload = json.loads(result.out)
+        assert payload["drops"][0]["drop_id"] == "d-open"
+
+    def test_json_agrees_with_the_table(self, db) -> None:
+        """A script must not see closed drops the operator's screen hides."""
+        result = run(db, "availability", "--json")
+        payload = json.loads(result.out)
+        assert "d-closed" not in result.out
+        assert all(d["drop_id"] != "d-closed" for d in payload["drops"])
+
+    def test_all_includes_closed_drops(self, db) -> None:
+        result = run(db, "availability", "--all")
+        assert result.code == 0
+        assert "d-closed" in result.out
+        assert "closed" in result.out
+
+
+class TestDrops:
+    def test_list_includes_closed_drops(self, db) -> None:
+        result = run(db, "drops", "list")
+        assert result.code == 0
+        assert "d-closed" in result.out, "a closed drop still exists and may need deleting"
+
+    def test_show_reports_capacity_and_committed(self, db) -> None:
+        result = run(db, "drops", "show", "d-open")
+        assert result.code == 0
+        assert "cheesecake" in result.both
+        assert "$6.00" in result.out
+
+    def test_show_unknown_drop_exits_nonzero(self, db) -> None:
+        result = run(db, "drops", "show", "nope")
+        assert result.code == 1
+        assert "No such drop" in result.both
+
+    def test_delete_refuses_when_orders_exist(self, db) -> None:
+        result = run(db, "drops", "delete", "d-open", "--write")
+        assert result.code == 1
+        assert "Refusing" in result.both
+        assert db.get_drop("d-open") is not None
+
+    def test_delete_requires_write_confirmation(self, db) -> None:
+        result = run(db, "drops", "delete", "d-closed")
+        assert result.code == 1
+        assert "--write" in result.both
+        assert db.get_drop("d-closed") is not None, "no --write must not delete"
+
+    def test_delete_removes_an_unordered_drop(self, db) -> None:
+        result = run(db, "drops", "delete", "d-closed", "--write")
+        assert result.code == 0
+        assert "Deleted" in result.both
+        assert db.get_drop("d-closed") is None
+
+
+class TestOrders:
+    def test_list_shows_recent_first(self, db) -> None:
+        result = run(db, "orders", "list")
+        assert result.code == 0
+        assert result.out.index("o2") < result.out.index("o1"), "newest first"
+
+    def test_totals_are_computed_not_the_stored_zero(self, db) -> None:
+        """Orders carry item totals in lines; `total_cents` is only populated by
+        the create path, so a CLI reading that field reports $0.00 for every
+        order restored from a backup."""
+        result = run(db, "orders", "list")
+        assert result.code == 0
+        assert "$12.00" in result.out  # 2 x $6.00
+
+    def test_contacts_are_masked(self, db) -> None:
+        result = run(db, "orders", "list")
+        assert result.code == 0
+        assert "jane@example.com" not in result.out, "raw contact must never reach a terminal"
+        assert "j***@example.com" in result.out
+        # a phone contact keeps only its last two digits
+        assert "***99" in result.out
+        assert "555" not in result.out
+
+    def test_filter_by_drop_and_status(self, db) -> None:
+        result = run(db, "orders", "list", "--status", "pending")
+        assert result.code == 0
+        assert "o2" in result.out and "o1" not in result.out
+        result = run(db, "orders", "list", "--drop", "d-closed")
+        assert result.code == 0
+        assert "(none)" in result.out
+
+    def test_show_prints_a_timeline(self, db) -> None:
+        result = run(db, "orders", "show", "o1")
+        assert result.code == 0
+        assert "created" in result.out and "paid" in result.out
+        assert "$12.00" in result.out
+
+    def test_show_unknown_ref_exits_nonzero(self, db) -> None:
+        result = run(db, "orders", "show", "deadbeef")
+        assert result.code == 1
+        assert "No such order" in result.both
+
+
+class TestLogs:
+    def test_lists_lifecycle_events_newest_first(self, db) -> None:
+        result = run(db, "logs", "--since", "48")
+        assert result.code == 0
+        assert "created" in result.out and "paid" in result.out
+        assert result.out.index("o2") < result.out.index("o1")
+
+    def test_excludes_events_outside_the_window(self, db) -> None:
+        result = run(db, "logs", "--since", "1")
+        assert result.code == 0
+        assert "No order events" in result.both
+
+    def test_masks_contacts(self, db) -> None:
+        result = run(db, "logs", "--since", "48")
+        assert "jane@example.com" not in result.both
+
+    def test_json_carries_timestamps(self, db) -> None:
+        result = run(db, "logs", "--since", "48", "--json")
+        assert result.code == 0
+        events = json.loads(result.out)
+        assert events
+        assert events[0]["at"]
+
+
+class TestHealth:
+    def test_requires_a_base_url(self, capsys) -> None:
+        from contextlib import redirect_stderr
+
+        with redirect_stderr(__import__("io").StringIO()):
+            assert main(["health"]) == 2
+
+    def test_reports_ok_against_a_live_shape(self, db, monkeypatch) -> None:
+        payload = {
+            "generated_at": NOW.isoformat(),
+            "tax_percent": 2.0,
+            "newsletter_enabled": False,
+            "drops": [
+                {
+                    "drop_id": "2026-10-06-west-asheville",
+                    "items": [],
+                    "fulfillment_options": [
+                        {
+                            "type": "pickup",
+                            "cutoff": (NOW + timedelta(days=2)).isoformat(),
+                            "pickup_at": (NOW + timedelta(days=4)).isoformat(),
+                            "status": "open",
+                            "pickup_points": [],
+                        }
+                    ],
+                }
+            ],
+        }
+        _stub_urlopen(monkeypatch, payload)
+        result = run(db, "health", "--base-url", "http://127.0.0.1:8010")
+        assert result.code == 0
+        assert "OK" in result.both
+        assert "2.0" in result.both
+
+    def test_flags_a_missing_contract_field(self, db, monkeypatch) -> None:
+        """The silent failure this whole check exists for: a tailgate deploy
+        that did not land leaves the site labelling a pre-tax sum 'Total'."""
+        _stub_urlopen(monkeypatch, {"generated_at": NOW.isoformat(), "drops": []})
+        result = run(db, "health", "--base-url", "http://127.0.0.1:8010")
+        assert result.code == 1
+        assert "tax_percent" in result.both
+        assert "newsletter_enabled" in result.both
+
+    def test_flags_no_open_drops(self, db, monkeypatch) -> None:
+        _stub_urlopen(
+            monkeypatch,
+            {"tax_percent": 2.0, "newsletter_enabled": False, "drops": [], "generated_at": "x"},
+        )
+        result = run(db, "health", "--base-url", "http://127.0.0.1:8010")
+        assert result.code == 1
+        assert "no open drops" in result.both
+
+    def test_flags_a_stray_drop(self, db, monkeypatch) -> None:
+        """A drop seeded into production for testing is customer-visible."""
+        _stub_urlopen(
+            monkeypatch,
+            {
+                "tax_percent": 2.0,
+                "newsletter_enabled": False,
+                "generated_at": "x",
+                "drops": [
+                    {
+                        "drop_id": "sandbox-test-1",
+                        "items": [],
+                        "fulfillment_options": [
+                            {
+                                "type": "pickup",
+                                "cutoff": (NOW + timedelta(days=2)).isoformat(),
+                                "pickup_at": (NOW + timedelta(days=3)).isoformat(),
+                                "status": "open",
+                                "pickup_points": [],
+                            }
+                        ],
+                    }
+                ],
+            },
+        )
+        result = run(db, "health", "--base-url", "http://127.0.0.1:8010")
+        assert result.code == 1
+        assert "sandbox-test-1" in result.both
+
+    def test_flags_a_below_floor_lead_time(self, db, monkeypatch) -> None:
+        _stub_urlopen(
+            monkeypatch,
+            {
+                "tax_percent": 2.0,
+                "newsletter_enabled": False,
+                "generated_at": "x",
+                "drops": [
+                    {
+                        "drop_id": "2026-10-06-west-asheville",
+                        "items": [],
+                        "fulfillment_options": [
+                            {
+                                "type": "pickup",
+                                "cutoff": (NOW + timedelta(hours=24)).isoformat(),
+                                "pickup_at": (NOW + timedelta(hours=48)).isoformat(),
+                                "status": "open",
+                                "pickup_points": [],
+                            }
+                        ],
+                    }
+                ],
+            },
+        )
+        result = run(db, "health", "--base-url", "http://127.0.0.1:8010")
+        assert result.code == 1
+        assert "between cutoff and pickup" in result.both
+
+    def test_unreachable_service_is_a_failure(self, db, monkeypatch) -> None:
+        def boom(*a, **k):
+            raise OSError("connection refused")
+
+        monkeypatch.setattr("urllib.request.urlopen", boom)
+        result = run(db, "health", "--base-url", "http://127.0.0.1:8010")
+        assert result.code == 1
+        assert "unreachable" in result.both
+
+
+def _stub_urlopen(monkeypatch, payload: dict) -> None:
+    """Make urllib.request.urlopen return ``payload`` as JSON."""
+    import io
+
+    class _Response(io.BytesIO):
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(request, timeout=None):
+        return _Response(json.dumps(payload).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)

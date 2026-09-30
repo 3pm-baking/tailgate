@@ -181,10 +181,37 @@ badges, a custom cart, an order-status chip — see
 
 ## Operations
 
+### CLI (`tailgate`)
+
+For questions the console is a poor fit for. Reads the database directly, so
+it works with the service stopped and needs no admin password.
+
+```bash
+tailgate availability                 # what customers can order right now
+tailgate availability --all           # including drops whose cutoff has passed
+tailgate drops list                   # every drop, closed ones included
+tailgate drops show 2026-10-06-west-asheville
+tailgate orders list --status pending
+tailgate orders show abc123def456     # lines, totals, lifecycle timeline
+tailgate logs --since 48              # order events, newest first
+tailgate health --base-url http://127.0.0.1:8010
+```
+
+- `--json` (before or after the subcommand) for machine-readable output;
+  stdout is data, stderr is problems
+- `--db` / `TAILGATE_DB` select the database
+- Customer contacts are always masked
+- `drops delete` refuses when the drop has orders — the same guard the console
+  and API apply — and needs `--write` to confirm
+- `health` is the same check CI runs: contract fields present, at least one open
+  drop, lead-time floor honoured, no stray drops. Point it at `localhost` on
+  the host running the service; a CDN in front will 403 a default user agent
+
 ### Owner console (`/admin`)
 
 - **Orders**: filter by drop/status; mark fulfilled, no-show, or cancel+refund
-- **Drops**: view capacity and cutoffs; upsert drops as JSON
+- **Drops**: view capacity and cutoffs; upsert drops as JSON; delete a stray
+  (withheld when the drop has orders)
 - Auth: single password → signed session cookie (HttpOnly, Secure, SameSite).
   Set `admin.tailscale_only: true` to restrict the console to your tailnet.
 
