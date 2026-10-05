@@ -24,12 +24,13 @@ Input formats (see docs/examples/ for a filled-in example):
     catalog.yaml — what is on offer, with capacity policy:
         item_cap: 6
         total_cap: 100
-        whole_multiplier: 9              # optional: adds a "whole" unit at
-                                         # price * multiplier for "slice" items
+        whole_multiplier: 9              # optional: whole = price * multiplier
         items:
           - slug: cheesecake
             name: Cheesecake
             unit: slice
+            whole: true                  # optional per item (default true):
+                                         # sell this item whole as well
             price_cents: 600
 
 Usage:
@@ -106,7 +107,10 @@ def build_drop(
             }
         ]
         multiplier = catalog.get("whole_multiplier")
-        if multiplier and entry["unit"] == "slice":
+        # `whole: true` is the catalog's per-item permission to sell the whole
+        # thing. Without it, a slice unit is a guess (the recipe never chose
+        # one), and slice x multiplier would advertise a price nobody set.
+        if multiplier and entry["unit"] == "slice" and entry.get("whole", True):
             units.append(
                 {
                     "name": "whole",
