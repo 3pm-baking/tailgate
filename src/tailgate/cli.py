@@ -470,6 +470,14 @@ def cmd_logs(ctx: Context, args) -> int:
     return 0
 
 
+def _health_fetch(url: str, user_agent: str) -> bytes:
+    import urllib.request
+
+    request = urllib.request.Request(url, headers={"User-Agent": user_agent})
+    with urllib.request.urlopen(request, timeout=15) as response:
+        return response.read()
+
+
 def cmd_health(ctx: Context, args) -> int:
     """Assert the invariants a customer depends on.
 
@@ -478,9 +486,22 @@ def cmd_health(ctx: Context, args) -> int:
     Run with ``--base-url http://127.0.0.1:8010`` on the host running the
     service (bypassing a CDN/proxy also avoids being blocked by its bot
     protection on a default user agent).
+
+    With ``--site-base-url https://example.com`` also walks the
+    chain a customer browser walks: the public home page must carry the
+    ordering markup (preorder.js, add groups, markets map), must not bake a
+    local/demo API base, and the API base it bakes must itself report an open
+    drop — because a page with zero open drops hides every order control.
     """
     import urllib.error
     import urllib.request
+
+    # Browsers UA wherever we cross the tunnel/edge: Cloudflare 403s the
+    # default Python user agent on the proxied hostname.
+    UA = (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/126.0 Safari/537.36"
+    )
 
     base = (args.base_url or "").rstrip("/")
     if not base:
@@ -501,8 +522,34 @@ def cmd_health(ctx: Context, args) -> int:
         if key not in data:
             problems.append(f"availability is missing '{key}' (a client would mislabel its total)")
     drops = data.get("drops") or []
-    if not drops:
-        problems.append("no open drops — customers can see the button and get nothing")
+    # preorder.js reveals an item's add-to-cart controls only when the item
+    # sits in a drop whose pickup option reports status "open" — closed drops
+    # are listed (so an old order can still be viewed) but order nothing.
+    # Counting them as open made CI green while customers saw no ordering at
+    # all (2026-10-04: all drops past their cutoff for a week).
+    open_drops = [
+        d for d in drops if any(o.get("status") == "open" for o in d.get("fulfillment_options", []))
+    ]
+    if not open_drops:
+        if not drops:
+            problems.append("no drops at all — seed the schedule forward")
+        else:
+            problems.append(
+                f"all {len(drops)} drop(s) closed (cutoffs passed) — "
+                "customers see no ordering; seed the schedule forward"
+            )
+    elif args.orderable_window_days > 0:
+        horizon = datetime.now(UTC) + timedelta(days=args.orderable_window_days)
+        soon = any(
+            o.get("pickup_at") and _parse(o["pickup_at"]) <= horizon
+            for d in open_drops
+            for o in d.get("fulfillment_options", [])
+        )
+        if not soon:
+            problems.append(
+                f"no open drop picks up within {args.orderable_window_days}d — "
+                "customers can only order far out; seed the schedule forward"
+            )
 
     floor = args.min_lead_hours
     for drop in drops:
@@ -524,6 +571,12 @@ def cmd_health(ctx: Context, args) -> int:
             + " (see `tailgate drops list`)"
         )
 
+    site_info: dict = {}
+    site_base = (args.site_base_url or "").rstrip("/")
+    if site_base:
+        site_info = _health_check_site(site_base, UA)
+        problems.extend(site_info.pop("problems", []))
+
     if problems:
         for problem in problems:
             print(f"FAIL {problem}")
@@ -534,14 +587,75 @@ def cmd_health(ctx: Context, args) -> int:
         {
             "ok": True,
             "base_url": base,
-            "open_drops": len(drops),
+            "open_drops": len(open_drops),
             "tax_percent": tax,
             "newsletter_enabled": data["newsletter_enabled"],
+            **site_info,
         },
-        f"OK {base}: {len(drops)} open drop(s), tax "
-        f"{tax if tax is not None else 'unset'}%, newsletter {data['newsletter_enabled']}",
+        f"OK {base}: {len(open_drops)} orderable drop(s), tax "
+        f"{tax if tax is not None else 'unset'}%, newsletter {data['newsletter_enabled']}"
+        + (f", site {site_base} wired" if site_info else ""),
     )
     return 0
+
+
+def _health_check_site(site_base: str, user_agent: str) -> dict:
+    """Verify the static site still exposes ordering, from the outside in.
+
+    The API can be perfectly healthy while the site a customer visits sells
+    nothing: a build without the order markup, or one that baked a local demo
+    API base. Both are pre-order checks at build time; this re-checks the
+    deployed pages from the public side, then follows the baked API base.
+    Each page carries its own subset of the ordering layer:
+    - the home page (Available Now grid): add-group markup
+    - the order-status page: the pickup-markets map (pickup_label resolution)
+    """
+    import json
+    import re
+
+    problems: list[str] = []
+
+    def page(path: str) -> str:
+        return _health_fetch(f"{site_base}{path}", user_agent).decode("utf-8", "replace")
+
+    try:
+        home = page("/")
+    except Exception as exc:  # noqa: BLE001
+        return {"problems": [f"site {site_base}/ unreachable ({exc})"]}
+    home_markers = [
+        m for m in ("preorder.js", "TAILGATE_API_BASE", "data-tg-add-group") if m not in home
+    ]
+    if home_markers:
+        problems.append(f"site home page missing ordering markup: {', '.join(home_markers)}")
+    try:
+        status_page = page("/order-status/")
+    except Exception:  # noqa: BLE001
+        status_page = ""
+    if "TAILGATE_MARKETS" not in status_page:
+        problems.append("site order-status page missing the pickup-markets map")
+
+    baked = None
+    m = re.search(r'TAILGATE_API_BASE\s*=\s*"([^"]+)"', home)
+    if m:
+        baked = m.group(1)
+        if "127.0.0.1" in baked or "localhost" in baked:
+            problems.append(f"site bakes a local API base ({baked}) — demo build pushed?")
+    else:
+        problems.append("site home page does not bake TAILGATE_API_BASE")
+    if baked and "127.0.0.1" not in baked and "localhost" not in baked:
+        # follow the chain a customer browser walks: the baked base must be an
+        # answering API with something orderable, or every control stays hidden
+        try:
+            data = json.loads(_health_fetch(f"{baked.rstrip('/')}/api/v1/availability", user_agent))
+            if not any(
+                o.get("status") == "open"
+                for d in data.get("drops", [])
+                for o in d.get("fulfillment_options", [])
+            ):
+                problems.append(f"site's baked API ({baked}) reports no open drops")
+        except Exception as exc:  # noqa: BLE001
+            problems.append(f"site's baked API ({baked}) unreachable ({exc})")
+    return {"problems": problems, **({"site_api_base": baked} if baked else {})}
 
 
 # ------------------------------------------------------------------ plumbing
@@ -600,6 +714,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="service base URL, e.g. http://127.0.0.1:8010",
     )
     health.add_argument("--min-lead-hours", type=int, default=48, help="ordering lead-time floor")
+    health.add_argument(
+        "--orderable-window-days",
+        type=int,
+        default=15,
+        help="at least one open drop must pick up within this many days "
+        "(0 disables the window check)",
+    )
+    health.add_argument(
+        "--site-base-url",
+        default=None,
+        help="public site base URL; assert its home page still exposes ordering "
+        "and its baked API base reports an open drop",
+    )
     health.set_defaults(func=cmd_health)
 
     drops = sub.add_parser("drops", help="inspect drops").add_subparsers(

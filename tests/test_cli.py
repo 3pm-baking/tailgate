@@ -280,7 +280,196 @@ class TestHealth:
         )
         result = run(db, "health", "--base-url", "http://127.0.0.1:8010")
         assert result.code == 1
-        assert "no open drops" in result.both
+        assert "no drops at all" in result.both
+
+    def test_flags_all_closed_drops_as_not_orderable(self, db, monkeypatch) -> None:
+        """2026-10-04 live incident: three real drops were listed, every one
+        past its cutoff, customers saw no ordering, and health stayed green
+        because it counted the listed rows as open."""
+        payload = {
+            "tax_percent": 2.0,
+            "newsletter_enabled": False,
+            "generated_at": "x",
+            "drops": [
+                {
+                    "drop_id": "2026-10-06-west-asheville",
+                    "items": [],
+                    "fulfillment_options": [
+                        {
+                            "type": "pickup",
+                            "cutoff": (NOW - timedelta(hours=24)).isoformat(),
+                            "pickup_at": (NOW + timedelta(days=2)).isoformat(),
+                            "status": "closed",
+                            "pickup_points": [],
+                        }
+                    ],
+                }
+            ],
+        }
+        _stub_urlopen(monkeypatch, payload)
+        result = run(db, "health", "--base-url", "http://127.0.0.1:8010")
+        assert result.code == 1
+        assert "all 1 drop(s) closed" in result.both
+
+    def test_counts_only_open_drops(self, db, monkeypatch) -> None:
+        payload = {
+            "tax_percent": 2.0,
+            "newsletter_enabled": False,
+            "generated_at": "x",
+            "drops": [
+                {
+                    "drop_id": "2026-10-06-west-asheville",
+                    "items": [],
+                    "fulfillment_options": [
+                        {
+                            "type": "pickup",
+                            "cutoff": (NOW - timedelta(hours=24)).isoformat(),
+                            "pickup_at": (NOW + timedelta(days=2)).isoformat(),
+                            "status": "closed",
+                            "pickup_points": [],
+                        }
+                    ],
+                },
+                {
+                    "drop_id": "2026-10-13-west-asheville",
+                    "items": [],
+                    "fulfillment_options": [
+                        {
+                            "type": "pickup",
+                            "cutoff": (NOW + timedelta(days=2)).isoformat(),
+                            "pickup_at": (NOW + timedelta(days=4)).isoformat(),
+                            "status": "open",
+                            "pickup_points": [],
+                        }
+                    ],
+                },
+            ],
+        }
+        _stub_urlopen(monkeypatch, payload)
+        result = run(db, "health", "--base-url", "http://127.0.0.1:8010")
+        assert result.code == 0
+        assert "1 orderable drop(s)" in result.both
+
+    def test_flags_no_open_drop_within_the_window(self, db, monkeypatch) -> None:
+        """Two months out is orderable in theory; the next market is not on
+        the list, so a customer planning Tuesday cannot order at all."""
+        payload = {
+            "tax_percent": 2.0,
+            "newsletter_enabled": False,
+            "generated_at": "x",
+            "drops": [
+                {
+                    "drop_id": "2026-12-22-west-asheville",
+                    "items": [],
+                    "fulfillment_options": [
+                        {
+                            "type": "pickup",
+                            "cutoff": (NOW + timedelta(days=62)).isoformat(),
+                            "pickup_at": (NOW + timedelta(days=64)).isoformat(),
+                            "status": "open",
+                            "pickup_points": [],
+                        }
+                    ],
+                }
+            ],
+        }
+        _stub_urlopen(monkeypatch, payload)
+        result = run(db, "health", "--base-url", "http://127.0.0.1:8010")
+        assert result.code == 1
+        assert "within 15d" in result.both
+
+    def test_site_check_passes_when_ordering_is_wired(self, db, monkeypatch) -> None:
+        payload = {  # availability of the site's baked API base: one open drop
+            "tax_percent": 2.0,
+            "newsletter_enabled": False,
+            "generated_at": "x",
+            "drops": [
+                {
+                    "drop_id": "2026-10-13-west-asheville",
+                    "items": [],
+                    "fulfillment_options": [
+                        {
+                            "type": "pickup",
+                            "cutoff": (NOW + timedelta(days=2)).isoformat(),
+                            "pickup_at": (NOW + timedelta(days=4)).isoformat(),
+                            "status": "open",
+                            "pickup_points": [],
+                        }
+                    ],
+                }
+            ],
+        }
+        _stub_urlopen(
+            monkeypatch,
+            payload,
+            {
+                "https://www.example.com": (
+                    '<script src="/preorder.js?v=1"></script>'
+                    '<script>window.TAILGATE_API_BASE = "https://api.example.com"</script>'
+                    '<div class="tg-add-group" data-tg-add-group data-slug="cake" hidden>'
+                    "</div>"
+                    "<script>const TAILGATE_MARKETS={}</script>"
+                )
+            },
+        )
+        result = run(
+            db,
+            "health",
+            "--base-url",
+            "http://127.0.0.1:8010",
+            "--site-base-url",
+            "https://www.example.com",
+        )
+        assert result.code == 0
+        assert "site https://www.example.com wired" in result.both
+
+    def test_site_check_fails_on_missing_add_groups(self, db, monkeypatch) -> None:
+        _stub_urlopen(
+            monkeypatch,
+            {"tax_percent": 2.0, "newsletter_enabled": False, "generated_at": "x", "drops": []},
+            {
+                "https://www.example.com": (
+                    '<script src="/preorder.js?v=1"></script>'
+                    '<script>window.TAILGATE_API_BASE = "https://api.example.com"</script>'
+                )
+            },
+        )
+        result = run(
+            db,
+            "health",
+            "--base-url",
+            "http://127.0.0.1:8010",
+            "--site-base-url",
+            "https://www.example.com",
+        )
+        assert result.code == 1
+        assert "data-tg-add-group" in result.both
+
+    def test_site_check_fails_on_a_demo_build(self, db, monkeypatch) -> None:
+        _stub_urlopen(
+            monkeypatch,
+            {"tax_percent": 2.0, "newsletter_enabled": False, "generated_at": "x", "drops": []},
+            {
+                "https://www.example.com/": (
+                    '<script src="/preorder.js?v=1"></script>'
+                    '<script>window.TAILGATE_API_BASE = "http://127.0.0.1:8901"</script>'
+                    "<div data-tg-add-group></div>"
+                ),
+                "https://www.example.com/order-status/": (
+                    "<script>window.TAILGATE_MARKETS = {};</script>"
+                ),
+            },
+        )
+        result = run(
+            db,
+            "health",
+            "--base-url",
+            "http://127.0.0.1:8010",
+            "--site-base-url",
+            "https://www.example.com",
+        )
+        assert result.code == 1
+        assert "demo build" in result.both
 
     def test_flags_a_stray_drop(self, db, monkeypatch) -> None:
         """A drop seeded into production for testing is customer-visible."""
@@ -349,8 +538,12 @@ class TestHealth:
         assert "unreachable" in result.both
 
 
-def _stub_urlopen(monkeypatch, payload: dict) -> None:
-    """Make urllib.request.urlopen return ``payload`` as JSON."""
+def _stub_urlopen(monkeypatch, payload: dict, html_by_prefix: dict[str, str] | None = None) -> None:
+    """Make urllib.request.urlopen return ``payload`` as JSON.
+
+    ``html_by_prefix`` serves raw HTML for URLs starting with one of its keys —
+    used to fake the static site pages the health check fetches.
+    """
     import io
 
     class _Response(io.BytesIO):
@@ -363,6 +556,11 @@ def _stub_urlopen(monkeypatch, payload: dict) -> None:
             return False
 
     def fake_urlopen(request, timeout=None):
+        url = getattr(request, "full_url", str(request)).split("?")[0]
+        if html_by_prefix:
+            for prefix, html in html_by_prefix.items():
+                if url.startswith(prefix):
+                    return _Response(html.encode())
         return _Response(json.dumps(payload).encode())
 
     monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)

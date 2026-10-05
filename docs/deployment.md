@@ -112,6 +112,31 @@ python scripts/seed_drops.py \
 `--cutoff-hours` must be ≥ the API's lead-time floor (48h). Verify in the
 owner console (`/admin/drops`).
 
+Seeding is a manual/operational step — nothing in CI does it. A seed that is
+not re-run before the last seeded drop's cutoff passes leaves the store with
+zero orderable drops: the customer pages hide every add-to-cart control on
+purpose (fail-soft UI), so the site *looks* fine but sells nothing.
+`tailgate health` fails this on purpose now (see below); re-run the seeder
+forward through the season to clear it.
+
+## 5c. What health checks mean
+
+`tailgate health --base-url <api> [--site-base-url <public site>]`:
+
+- counts **open** drops only (option `status: "open"`) — closed drops are
+  listed for old-order lookups but order nothing, so counting them kept the
+  15-min CI green for a week while customers could not order (2026-10-04).
+- `--orderable-window-days 15` (default): at least one open drop must pick up
+  within that window, not just exist far out — otherwise the *next* market is
+  never orderable. `0` disables.
+- `--site-base-url https://www.example.com` walks what a customer browser
+  walks: home page must carry `preorder.js` + `TAILGATE_API_BASE` +
+  add-group markup, the order-status page must carry `TAILGATE_MARKETS`, a
+  baked local/demo API base fails, and the **baked** API base must itself
+  report an open drop — a stale build pointing elsewhere is the same
+  symptom from the customer's seat.
+- Cloudflare proxies 403 the default python user agent; site checks and the
+  baked-base fetch send a browser UA on purpose.
 ## 6. Acceptance test (before announcing anything)
 
 Run one real order through the whole lifecycle:
@@ -137,6 +162,8 @@ If any step fails, the table below usually names the cause in one line.
 | Discord card never appears | webhook URL malformed (e.g. a bot token pasted instead) | URL format is `https://discord.com/api/webhooks/<id>/<token>`; test with a direct POST first |
 | Route send fails silently | notification sends are fire-and-forget on a background thread | test the route URL directly (curl/POST), then re-fire the event |
 | Drop creation rejected | cutoff inside the API lead-time floor | seed with `--cutoff-hours 48` or more |
+| Site looks fine, customers cannot order anything | zero **open** drops — the seeder was never re-run after the last seeded cutoff passed; closed drops still list on availability | re-run `seed_drops.py` forward through the season; `tailgate health` now fails until an open drop exists |
+| Ordering markup missing from a live page / API base bakes localhost | a demo build, or a source change that lost the markup | rebuild with the production `TAILGATE_API_BASE`; `--site-base-url` on `tailgate health` catches this from the public side |
 | Checkout shows no sales tax | `tax_percent` unset, or a stale config the container didn't reload | set `rails.square.tax_percent`, then `docker compose up -d`; probe with a scratch payment link — see §3 |
 | Admin login loops | password mismatch or cookie rejected (insecure context) | check `TAILGATE_ADMIN_PASSWORD`; admin requires HTTPS in production |
 
