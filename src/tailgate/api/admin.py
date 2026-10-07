@@ -33,6 +33,13 @@ def register_admin_routes(
 ) -> None:
     signer = _make_signer(config)
     router = APIRouter(prefix="/admin")
+
+    @router.get("/")
+    async def admin_root():
+        # The console is /admin/login; a bare /admin should never answer a
+        # customer-facing API 404 to the owner who is just guessing URLs.
+        return RedirectResponse("/admin/login", status_code=303)
+
     login_limiter = RateLimiter(limit=5, window_seconds=900)  # 5 attempts / 15 min
 
     def client_ip(request: Request) -> str:
