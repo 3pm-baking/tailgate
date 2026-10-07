@@ -86,10 +86,37 @@ def register_admin_routes(
         status_filter = OrderStatus(status) if status else None
         orders = storage.list_orders(drop_id=drop_id or None, status=status_filter)
         drops = storage.list_drops()
+        # Same read-time resolution as the customer status endpoint: human item
+        # names and pickup labels come from the drop's catalog at render time,
+        # so a rename reaches old orders and the console never prints slugs.
+        enrich: dict[str, dict] = {}
+        for order in orders:
+            drop = next((d for d in drops if d.id == order.drop_id), None)
+            info: dict = {}
+            if drop is not None:
+                info["item_names"] = {item.slug: item.name for item in drop.items}
+                for option in drop.fulfillment_options:
+                    if option.type == order.fulfillment_type:
+                        point = next(
+                            (p for p in option.pickup_points if p.slug == order.pickup_point_slug),
+                            None,
+                        )
+                        if point is not None:
+                            info["pickup_label"] = point.label
+                        if option.pickup_at is not None:
+                            info["pickup_at"] = option.pickup_at
+                        break
+            enrich[order.id] = info
         return templates.TemplateResponse(
             request,
             "admin/orders.html",
-            {"orders": orders, "drops": drops, "drop_id": drop_id, "status": status},
+            {
+                "orders": orders,
+                "drops": drops,
+                "drop_id": drop_id,
+                "status": status,
+                "enrich": enrich,
+            },
         )
 
     @router.post("/orders/{order_id}/fulfill")

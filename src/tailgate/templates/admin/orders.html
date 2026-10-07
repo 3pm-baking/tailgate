@@ -7,17 +7,42 @@
   <a href="/admin/orders">all</a>
   {% for d in drops %} · <a href="/admin/orders?drop_id={{ d.id }}">{{ d.id }}</a>{% endfor %}
 </p>
+<div style="overflow-x:auto">
 <table>
-  <tr><th>Order</th><th>Drop</th><th>Status</th><th>Items</th><th>Subtotal</th><th>Actions</th></tr>
-  {% for o in orders %}
   <tr>
-    <td>{{ o.id }}</td>
-    <td>{{ o.drop_id }}</td>
-    <td><span class="badge">{{ o.status.value }}</span></td>
+    <th>Order</th><th>Customer</th><th>Items</th><th>Total</th><th>Status</th><th>Actions</th>
+  </tr>
+  {% for o in orders %}
+  {% set e = enrich[o.id] %}
+  <tr>
     <td>
-      {% for line in o.lines %}{{ line.item_slug }} ×{{ line.quantity }}{% if not loop.last %}, {% endif %}{% endfor %}
+      {{ o.id }}
+      {% if e.get("pickup_label") %}
+      <div class="muted">{{ e["pickup_label"] }}</div>
+      {% endif %}
+      <details>
+        <summary>details</summary>
+        <div class="muted">
+          Drop: {{ o.drop_id }}<br>
+          Fulfilled as: {{ o.fulfillment_type.value }}{% if e.get("pickup_at") %} · {{ e["pickup_at"].strftime("%a %b %-d, %I:%M %p") }}{% endif %}<br>
+          Placed: {{ o.created_at.strftime("%Y-%m-%d %H:%M UTC") if o.created_at }}<br>
+          Paid: {{ o.paid_at.strftime("%Y-%m-%d %H:%M UTC") if o.paid_at else "—" }}<br>
+          {% if o.fulfilled_at %}Fulfilled: {{ o.fulfilled_at.strftime("%Y-%m-%d %H:%M UTC") }}<br>{% endif %}
+          {% if o.canceled_at %}Canceled: {{ o.canceled_at.strftime("%Y-%m-%d %H:%M UTC") }}<br>{% endif %}
+          {% if o.rail %}Rail: {{ o.rail }}{% if o.rail_ref %} · ref {{ o.rail_ref }}{% endif %}<br>{% endif %}
+          {% if o.refund_ref %}Refund: {{ o.refund_ref }}<br>{% endif %}
+        </div>
+      </details>
+    </td>
+    <td>
+      {{ o.customer_name }}<br>
+      <span class="muted">{{ o.customer_contact }}</span>
+    </td>
+    <td>
+      {% for line in o.lines %}{{ e.get("item_names", {}).get(line.item_slug, line.item_slug) }} ×{{ line.quantity }}{% if not loop.last %}, {% endif %}{% endfor %}
     </td>
     <td>${{ "%.2f" % (o.total_with_fee_cents / 100) }}</td>
+    <td><span class="badge">{{ o.status.value }}</span></td>
     <td>
       {% if o.status.value == "paid" %}
         <form method="post" action="/admin/orders/{{ o.id }}/fulfill" style="display:inline">
@@ -35,5 +60,6 @@
   </tr>
   {% endfor %}
 </table>
+</div>
 <p><a href="/admin/drops">Manage drops</a></p>
 {% endblock %}
