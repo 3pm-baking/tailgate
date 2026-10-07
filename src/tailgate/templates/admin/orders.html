@@ -28,14 +28,17 @@
   </div>
   {% if o.status.value == "paid" %}
   <div class="tg-admin-actions">
-    <form method="post" action="/admin/orders/{{ o.id }}/fulfill" style="display:inline">
+    <form method="post" action="/admin/orders/{{ o.id }}/fulfill" style="display:inline"
+          onsubmit="return confirm('Mark {{ o.customer_name }} ({{ o.id }}) as picked up?')">
       <button type="submit">Fulfill</button>
     </form>
-    <form method="post" action="/admin/orders/{{ o.id }}/fulfill" style="display:inline">
+    <form method="post" action="/admin/orders/{{ o.id }}/fulfill" style="display:inline"
+          onsubmit="return confirm('Record {{ o.customer_name }} ({{ o.id }}) as a no-show? The payment stays collected.')">
       <input type="hidden" name="no_show" value="1">
       <button type="submit">No-show</button>
     </form>
-    <form method="post" action="/admin/orders/{{ o.id }}/cancel" style="display:inline">
+    <form method="post" action="/admin/orders/{{ o.id }}/cancel" style="display:inline"
+          onsubmit="return confirm('Cancel {{ o.customer_name }} ({{ o.id }}) and refund their payment?')">
       <button type="submit">Cancel + refund</button>
     </form>
   </div>
