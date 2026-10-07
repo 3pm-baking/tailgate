@@ -7,59 +7,40 @@
   <a href="/admin/orders">all</a>
   {% for d in drops %} · <a href="/admin/orders?drop_id={{ d.id }}">{{ d.id }}</a>{% endfor %}
 </p>
-<div style="overflow-x:auto">
-<table>
-  <tr>
-    <th>Order</th><th>Customer</th><th>Items</th><th>Total</th><th>Status</th>
-  </tr>
-  {% for o in orders %}
-  {% set e = enrich[o.id] %}
-  <tr>
-    <td>
-      {{ o.id }}
-      {% if e.get("pickup_label") %}
-      <div class="muted">{{ e["pickup_label"] }}</div>
-      {% endif %}
-      <details>
-        <summary>details{% if o.status.value == "paid" %} &amp; actions{% endif %}</summary>
-        <div class="muted">
-          Drop: {{ o.drop_id }}<br>
-          Fulfilled as: {{ o.fulfillment_type.value }}{% if e.get("pickup_at") %} · {{ e["pickup_at"].strftime("%a %b %-d, %I:%M %p") }}{% endif %}<br>
-          Placed: {{ o.created_at.strftime("%Y-%m-%d %H:%M UTC") if o.created_at }}<br>
-          Paid: {{ o.paid_at.strftime("%Y-%m-%d %H:%M UTC") if o.paid_at else "—" }}<br>
-          {% if o.fulfilled_at %}Fulfilled: {{ o.fulfilled_at.strftime("%Y-%m-%d %H:%M UTC") }}<br>{% endif %}
-          {% if o.canceled_at %}Canceled: {{ o.canceled_at.strftime("%Y-%m-%d %H:%M UTC") }}<br>{% endif %}
-          {% if o.rail %}Rail: {{ o.rail }}{% if o.rail_ref %} · ref {{ o.rail_ref }}{% endif %}<br>{% endif %}
-          {% if o.refund_ref %}Refund: {{ o.refund_ref }}<br>{% endif %}
-        </div>
-        {% if o.status.value == "paid" %}
-        <div class="tg-admin-actions">
-          <form method="post" action="/admin/orders/{{ o.id }}/fulfill" style="display:inline">
-            <button type="submit">Fulfill</button>
-          </form>
-          <form method="post" action="/admin/orders/{{ o.id }}/fulfill" style="display:inline">
-            <input type="hidden" name="no_show" value="1">
-            <button type="submit">No-show</button>
-          </form>
-          <form method="post" action="/admin/orders/{{ o.id }}/cancel" style="display:inline">
-            <button type="submit">Cancel + refund</button>
-          </form>
-        </div>
-        {% endif %}
-      </details>
-    </td>
-    <td>
-      {{ o.customer_name }}<br>
-      <span class="muted">{{ o.customer_contact }}</span>
-    </td>
-    <td>
-      {% for line in o.lines %}{{ e.get("item_names", {}).get(line.item_slug, line.item_slug) }} ×{{ line.quantity }}{% if not loop.last %}, {% endif %}{% endfor %}
-    </td>
-    <td>${{ "%.2f" % (o.total_with_fee_cents / 100) }}</td>
-    <td><span class="badge">{{ o.status.value }}</span></td>
-  </tr>
-  {% endfor %}
-</table>
+{% for o in orders %}
+{% set e = enrich[o.id] %}
+<div class="tg-admin-order">
+  <div class="tg-admin-order__head">
+    <strong>{{ o.id }}</strong>
+    <span class="badge">{{ o.status.value }}</span>
+    <span class="tg-admin-order__total">${{ "%.2f" % (o.total_with_fee_cents / 100) }}</span>
+  </div>
+  <div>{{ e.get("item_names", {}).get(o.lines[0].item_slug, o.lines[0].item_slug) }} ×{{ o.lines[0].quantity }}{% for line in o.lines[1:] %}, {{ e.get("item_names", {}).get(line.item_slug, line.item_slug) }} ×{{ line.quantity }}{% endfor %}</div>
+  <div>{{ o.customer_name }} · {{ o.customer_contact }}{% if e.get("pickup_label") %} · {{ e["pickup_label"] }}{% endif %}</div>
+  <div class="muted">
+    Drop: {{ o.drop_id }}<br>
+    Placed: {{ o.created_at.strftime("%a %b %-d %H:%M UTC") if o.created_at }}
+    {% if o.paid_at %}· Paid: {{ o.paid_at.strftime("%a %b %-d %H:%M UTC") }}{% endif %}
+    {% if o.fulfilled_at %}· Fulfilled: {{ o.fulfilled_at.strftime("%a %b %-d %H:%M UTC") }}{% endif %}
+    {% if o.canceled_at %}· Canceled: {{ o.canceled_at.strftime("%a %b %-d %H:%M UTC") }}{% endif %}
+    {% if o.rail %}<br>Rail: {{ o.rail }}{% if o.rail_ref %} · ref {{ o.rail_ref }}{% endif %}{% endif %}
+    {% if o.refund_ref %}<br>Refund: {{ o.refund_ref }}{% endif %}
+  </div>
+  {% if o.status.value == "paid" %}
+  <div class="tg-admin-actions">
+    <form method="post" action="/admin/orders/{{ o.id }}/fulfill" style="display:inline">
+      <button type="submit">Fulfill</button>
+    </form>
+    <form method="post" action="/admin/orders/{{ o.id }}/fulfill" style="display:inline">
+      <input type="hidden" name="no_show" value="1">
+      <button type="submit">No-show</button>
+    </form>
+    <form method="post" action="/admin/orders/{{ o.id }}/cancel" style="display:inline">
+      <button type="submit">Cancel + refund</button>
+    </form>
+  </div>
+  {% endif %}
 </div>
+{% endfor %}
 <p><a href="/admin/drops">Manage drops</a></p>
 {% endblock %}

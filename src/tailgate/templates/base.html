@@ -20,6 +20,12 @@
     button { background: var(--ink); color: #fff; cursor: pointer; }
     .muted { color: #777; font-size: 0.85rem; }
     .hp { position: absolute; left: -9999px; }  /* honeypot */
+    /* admin orders: stacked cards — actions always visible, no wide table */
+    .tg-admin-order { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 0.8rem 1rem; margin-bottom: 0.8rem; }
+    .tg-admin-order__head { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+    .tg-admin-order__total { margin-left: auto; font-weight: 500; }
+    .tg-admin-order > div { margin: 0.25rem 0; }
+    .tg-admin-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.5rem; }
   </style>
 </head>
 <body>
