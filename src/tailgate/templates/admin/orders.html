@@ -10,7 +10,7 @@
 <div style="overflow-x:auto">
 <table>
   <tr>
-    <th>Order</th><th>Customer</th><th>Items</th><th>Total</th><th>Status</th><th>Actions</th>
+    <th>Order</th><th>Customer</th><th>Items</th><th>Total</th><th>Status</th>
   </tr>
   {% for o in orders %}
   {% set e = enrich[o.id] %}
@@ -21,7 +21,7 @@
       <div class="muted">{{ e["pickup_label"] }}</div>
       {% endif %}
       <details>
-        <summary>details</summary>
+        <summary>details{% if o.status.value == "paid" %} &amp; actions{% endif %}</summary>
         <div class="muted">
           Drop: {{ o.drop_id }}<br>
           Fulfilled as: {{ o.fulfillment_type.value }}{% if e.get("pickup_at") %} · {{ e["pickup_at"].strftime("%a %b %-d, %I:%M %p") }}{% endif %}<br>
@@ -32,6 +32,20 @@
           {% if o.rail %}Rail: {{ o.rail }}{% if o.rail_ref %} · ref {{ o.rail_ref }}{% endif %}<br>{% endif %}
           {% if o.refund_ref %}Refund: {{ o.refund_ref }}<br>{% endif %}
         </div>
+        {% if o.status.value == "paid" %}
+        <div class="tg-admin-actions">
+          <form method="post" action="/admin/orders/{{ o.id }}/fulfill" style="display:inline">
+            <button type="submit">Fulfill</button>
+          </form>
+          <form method="post" action="/admin/orders/{{ o.id }}/fulfill" style="display:inline">
+            <input type="hidden" name="no_show" value="1">
+            <button type="submit">No-show</button>
+          </form>
+          <form method="post" action="/admin/orders/{{ o.id }}/cancel" style="display:inline">
+            <button type="submit">Cancel + refund</button>
+          </form>
+        </div>
+        {% endif %}
       </details>
     </td>
     <td>
@@ -43,20 +57,6 @@
     </td>
     <td>${{ "%.2f" % (o.total_with_fee_cents / 100) }}</td>
     <td><span class="badge">{{ o.status.value }}</span></td>
-    <td>
-      {% if o.status.value == "paid" %}
-        <form method="post" action="/admin/orders/{{ o.id }}/fulfill" style="display:inline">
-          <button type="submit">Fulfill</button>
-        </form>
-        <form method="post" action="/admin/orders/{{ o.id }}/fulfill" style="display:inline">
-          <input type="hidden" name="no_show" value="1">
-          <button type="submit">No-show</button>
-        </form>
-        <form method="post" action="/admin/orders/{{ o.id }}/cancel" style="display:inline">
-          <button type="submit">Cancel + refund</button>
-        </form>
-      {% endif %}
-    </td>
   </tr>
   {% endfor %}
 </table>
