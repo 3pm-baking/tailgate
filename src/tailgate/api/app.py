@@ -6,10 +6,12 @@ rail webhook. The API is the only bridge to external front-ends.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import time
 from collections import defaultdict, deque
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -476,5 +478,33 @@ def create_app(config_path=None, config=None) -> FastAPI:
     from .admin import register_admin_routes
 
     register_admin_routes(app, cfg, storage, service_instance, templates)
+
+    # -- abandoned-checkout janitor -----------------------------------------
+    # Pending orders whose drop's cutoff is well past can never convert into
+    # a bake; without a sweep they sit pending forever and pollute the owner
+    # console. Explicit context manager (not FastAPI's deprecated on_event).
+    # The sweep is docile by design: it only expires PENDING orders beyond
+    # the cutoff + grace window, and a late payment webhook still flips the
+    # order back to paid — money is honored over expiry.
+
+    logger = logging.getLogger("tailgate")
+
+    @asynccontextmanager
+    async def _janitor_lifespan(app: FastAPI):
+        logger.info("janitor: initial stale-pending sweep")
+        await asyncio.to_thread(service_instance.expire_stale_pending)
+
+        async def _sweep_forever():
+            while True:
+                await asyncio.sleep(3600)  # hourly; nothing to respond to
+                await asyncio.to_thread(service_instance.expire_stale_pending)
+
+        task = asyncio.create_task(_sweep_forever(), name="pending-expiry-janitor")
+        try:
+            yield
+        finally:
+            task.cancel()
+
+    app.router.lifespan_context = _janitor_lifespan
 
     return app

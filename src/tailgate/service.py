@@ -10,7 +10,7 @@ import contextlib
 import secrets
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from .config import TailgateConfig
@@ -612,6 +612,37 @@ class TailgateService:
             pickup=self._pickup_details(drop, option, order),
         )
         return updated
+
+    # -- pending expiry ------------------------------------------------------
+    def expire_stale_pending(self, *, now: datetime | None = None) -> list[Order]:
+        """Flip pending orders to expired once their drop's cutoff is well past.
+
+        An abandoned checkout sits pending forever otherwise — it never
+        converts into a bake (cutoff passed, no payment arrived) and it
+        pollutes every 'pending' view until someone cancels by hand. The
+        grace window stays deliberately wide (default 48h) so in-flight payments
+        whose webhook is slow are never race-expired; a genuine late
+        payment still reaches PAID through handle_webhook — money beats
+        expiry every time.
+        """
+        now = now or datetime.now(UTC)
+        grace = timedelta(hours=self.config.orders.pending_expiry_grace_hours)
+        expired: list[Order] = []
+        for order in self.storage.list_orders(status=OrderStatus.PENDING):
+            if order.created_at is None:
+                continue  # restored-from-backup row: no trustworthy timeline
+            drop = self.storage.get_drop(order.drop_id)
+            if drop is None:
+                continue
+            try:
+                cutoff = drop.option(order.fulfillment_type).cutoff
+            except KeyError:
+                continue
+            if now > cutoff + grace:
+                expired.append(
+                    self.storage.update_order_status(order.id, OrderStatus.EXPIRED, at=now)
+                )
+        return expired
 
     # -- fulfillment -------------------------------------------------------
     def fulfill_order(self, order_id: str, *, no_show: bool = False) -> Order:

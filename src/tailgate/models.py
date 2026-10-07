@@ -194,7 +194,11 @@ ALLOWED_TRANSITIONS: dict[OrderStatus, frozenset[OrderStatus]] = {
     OrderStatus.FULFILLED: frozenset(),
     OrderStatus.NO_SHOW: frozenset(),
     OrderStatus.CANCELED: frozenset(),
-    OrderStatus.EXPIRED: frozenset(),
+    # EXPIRED -> PAID: money beats expiry. Expired means "abandoned checkout",
+    # not "payment forbidden" — if a stale checkout link completes after the
+    # sweep, the webhook must be able to honor the (real, collected)
+    # payment. The operator can then cancel + refund if it was a mistake.
+    OrderStatus.EXPIRED: frozenset({OrderStatus.PAID}),
 }
 
 

@@ -56,7 +56,6 @@ class TestStateMachine:
         [
             (OrderStatus.FULFILLED, OrderStatus.CANCELED),
             (OrderStatus.CANCELED, OrderStatus.PAID),
-            (OrderStatus.EXPIRED, OrderStatus.PAID),
             (OrderStatus.NO_SHOW, OrderStatus.FULFILLED),
             (OrderStatus.PENDING, OrderStatus.FULFILLED),  # must be paid first
         ],
@@ -72,13 +71,14 @@ class TestStateMachine:
         assert moved.paid_at == at
 
     def test_terminal_statuses_have_no_exits(self) -> None:
-        for status in (
-            OrderStatus.FULFILLED,
-            OrderStatus.NO_SHOW,
-            OrderStatus.CANCELED,
-            OrderStatus.EXPIRED,
-        ):
+        # EXPIRED is deliberately not terminal: a stale checkout link may yet
+        # deliver a payment, and collected money must reach PAID. See the
+        # ALLOWED_TRANSITIONS comment and test_pending_expiry.py.
+        for status in (OrderStatus.FULFILLED, OrderStatus.NO_SHOW, OrderStatus.CANCELED):
             assert ALLOWED_TRANSITIONS[status] == frozenset()
+
+    def test_expired_has_one_exit(self) -> None:
+        assert ALLOWED_TRANSITIONS[OrderStatus.EXPIRED] == frozenset({OrderStatus.PAID})
 
 
 class TestTotals:

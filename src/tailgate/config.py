@@ -39,6 +39,12 @@ class OrdersConfig(BaseModel):
     max_items_per_order: int = 12
     max_orders_per_customer_per_drop: int = 2
     payment_grace_minutes: int = 10  # in-flight payment window past cutoff
+    # Abandoned checkouts go from pending to expired this long after the
+    # drop's ordering cutoff: the customer can no longer bake against them
+    # and no payment ever arrived. A late webhook still flips the order to
+    # paid (money is honored over expiry), so this only cleans up orders
+    # where the checkout link was never completed.
+    pending_expiry_grace_hours: int = 48
 
 
 class SquareRailConfig(BaseModel):
