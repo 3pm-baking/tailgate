@@ -92,6 +92,14 @@ def register_admin_routes(
         require_admin(request)
         status_filter = OrderStatus(status) if status else None
         orders = storage.list_orders(drop_id=drop_id or None, status=status_filter)
+        # Newest first (same key as the CLI): the order you just took or the
+        # pickup you just handled should be at the top without scrolling.
+        from datetime import UTC, datetime
+
+        orders.sort(
+            key=lambda o: o.created_at or datetime.min.replace(tzinfo=UTC),
+            reverse=True,
+        )
         drops = storage.list_drops()
         # Same read-time resolution as the customer status endpoint: human item
         # names and pickup labels come from the drop's catalog at render time,
