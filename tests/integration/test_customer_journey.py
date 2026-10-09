@@ -70,7 +70,17 @@ class TestFullLifecycle:
 
         # 6. owner fulfills
         with httpx2.Client(base_url=live_server, follow_redirects=True) as owner:
-            owner.post(f"{live_server}/admin/login", data={"password": "owner-password"})
+            login = owner.post(
+                f"{live_server}/admin/login",
+                data={"password": "owner-password"},
+                follow_redirects=False,
+            )
+            # The session cookie is Secure (always, even in tests); httpx
+            # won't send it back over the test server's http:// origin.
+            # Re-seed it non-secure so the owner client carries it onward.
+            set_cookie = login.headers.get_list("set-cookie")[0]
+            cookie_name, cookie_value = set_cookie.split(";")[0].split("=", 1)
+            owner.cookies.set(cookie_name, cookie_value)
             fulfill = owner.post(f"{live_server}/admin/orders/{order['order_ref']}/fulfill")
             assert fulfill.status_code == 200
 

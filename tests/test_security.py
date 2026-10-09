@@ -32,7 +32,9 @@ def app(config, square_rail, monkeypatch):
 
 @pytest.fixture()
 def client(app) -> TestClient:
-    return TestClient(app)
+    # https base: the admin session cookie is always Secure, and httpx only
+    # sends Secure cookies to https origins (matches the production tunnel).
+    return TestClient(app, base_url="https://testserver")
 
 
 @pytest.fixture()
@@ -185,6 +187,67 @@ class TestSecurityHeaders:
             assert response.headers["referrer-policy"] == "strict-origin-when-cross-origin"
             assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
             assert "max-age" in response.headers["strict-transport-security"]
+
+
+class TestAdminSurfaceHardening:
+    """Cookie Secure flag + route-schema disclosure (external audit T2/T4)."""
+
+    def test_session_cookie_is_always_secure(self, client: TestClient) -> None:
+        # Behind the tunnel uvicorn sees plain http, so deriving `secure` from
+        # request.url.scheme issued a non-Secure cookie in production. It must
+        # be unconditional (issue #177).
+        response = client.post(
+            "/admin/login", data={"password": "test-password"}, follow_redirects=False
+        )
+        attributes = [part.strip() for part in response.headers["set-cookie"].lower().split(";")]
+        assert "secure" in attributes
+        assert "httponly" in attributes
+
+    def test_openapi_schema_is_disabled(self, client: TestClient) -> None:
+        # The schema lists every route including admin endpoints — same
+        # disclosure as the already-disabled /docs (issue #178).
+        response = client.get("/openapi.json")
+        assert response.status_code == 404
+
+
+class TestSecurityEventLogging:
+    """Abuse signals must reach container logs (assessment logging slice).
+
+    Each event class records once per occurrence at WARNING with the source IP.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _capwarn(self, caplog: pytest.LogCaptureFixture) -> None:
+        import logging
+
+        caplog.set_level(logging.WARNING, logger="tailgate")
+        self.caplog = caplog
+
+    def test_admin_login_failure_logged(self, client: TestClient) -> None:
+        client.post("/admin/login", data={"password": "wrong"})
+        text = " ".join(r.getMessage() for r in self.caplog.records)
+        assert "admin_login_failed" in text
+
+    def test_admin_login_throttle_logged(self, client: TestClient) -> None:
+        for _ in range(6):  # 429 on the 6th
+            client.post("/admin/login", data={"password": "wrong"})
+        text = " ".join(r.getMessage() for r in self.caplog.records)
+        assert "admin_login_rate_limited" in text
+
+    def test_rate_limit_guard_logged(self, client: TestClient) -> None:
+        # 30 requests/min ceiling on availability (config requests_per_minute)
+        codes = [client.get("/api/v1/availability").status_code for _ in range(32)]
+        assert 429 in codes
+        text = " ".join(r.getMessage() for r in self.caplog.records)
+        assert "rate_limit: 429" in text
+
+    def test_webhook_signature_rejection_logged(self, client: TestClient, seeded) -> None:
+        response = client.post(
+            "/webhooks/square", content=b"{}", headers={"content-type": "application/json"}
+        )
+        assert response.status_code == 401
+        text = " ".join(r.getMessage() for r in self.caplog.records)
+        assert "webhook_signature_rejected" in text
 
 
 class TestAdminLoginThrottle:

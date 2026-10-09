@@ -39,7 +39,9 @@ def app(config, square_rail, monkeypatch):
 
 @pytest.fixture()
 def client(app) -> TestClient:
-    return TestClient(app)
+    # https base: the admin session cookie is always Secure, and httpx only
+    # sends Secure cookies to https origins (matches the production tunnel).
+    return TestClient(app, base_url="https://testserver")
 
 
 @pytest.fixture()

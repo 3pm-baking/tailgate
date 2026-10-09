@@ -65,6 +65,9 @@ def _build_notifier(cfg):
     return EmailNotifier(cfg.notifier)
 
 
+logger = logging.getLogger("tailgate")
+
+
 class RateLimiter:
     """In-memory sliding-window limiter, per key (IP)."""
 
@@ -118,7 +121,11 @@ def create_app(config_path=None, config=None) -> FastAPI:
             "Set both before going live."
         )
 
-    app = FastAPI(title="tailgate", version="0.1.0", docs_url=None, redoc_url=None)
+    # docs/redoc/openapi all disabled: the schema serves the full route list
+    # (including admin endpoints) to anyone who asks.
+    app = FastAPI(
+        title="tailgate", version="0.1.0", docs_url=None, redoc_url=None, openapi_url=None
+    )
     app.state.tailgate_service = service_instance  # test/introspection hook
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
@@ -159,6 +166,14 @@ def create_app(config_path=None, config=None) -> FastAPI:
 
     def guard(request: Request) -> None:
         if not limiter.allow(client_ip(request)):
+            # Logged so abuse spikes survive restarts and show up in docker
+            # logs (rate limiter state itself is in-memory, unlogged).
+            logger.warning(
+                "rate_limit: 429 on %s %s from %s",
+                request.method,
+                request.url.path,
+                client_ip(request),
+            )
             raise HTTPException(status_code=429, detail="Too many requests")
 
     # -- public API --------------------------------------------------------
@@ -175,6 +190,7 @@ def create_app(config_path=None, config=None) -> FastAPI:
     async def create_order(request: Request) -> JSONResponse:
         guard(request)
         if not order_limiter.allow(client_ip(request)):
+            logger.warning("order_rate_limit: 429 from %s", client_ip(request))
             raise HTTPException(status_code=429, detail="Too many orders — try again later")
         body = await request.json()
         honeypot = body.get(cfg.server.spam.honeypot_field, "")
@@ -339,6 +355,7 @@ def create_app(config_path=None, config=None) -> FastAPI:
         enumeration. Rate-limited per IP (abuse ceiling for the mail relay).
         """
         if not lookup_limiter.allow(client_ip(request)):
+            logger.warning("lookup_rate_limit: 429 from %s", client_ip(request))
             raise HTTPException(status_code=429, detail="Too many requests")
         guard(request)
         body = await request.json()
@@ -389,6 +406,11 @@ def create_app(config_path=None, config=None) -> FastAPI:
         # the internal address, so verify against the configured public base.
         url = f"{cfg.server.base_url}/webhooks/square"
         if not rail.verify_webhook_signature(body=body, signature=signature, url=url):
+            # A valid-signature flood is the probing indicator; keep a
+            # permanent record in the container logs.
+            logger.warning(
+                "webhook_signature_rejected rail=%s from %s", rail_slug, client_ip(request)
+            )
             raise HTTPException(status_code=401, detail="Bad signature")
         import json
 
@@ -486,8 +508,6 @@ def create_app(config_path=None, config=None) -> FastAPI:
     # The sweep is docile by design: it only expires PENDING orders beyond
     # the cutoff + grace window, and a late payment webhook still flips the
     # order back to paid — money is honored over expiry.
-
-    logger = logging.getLogger("tailgate")
 
     @asynccontextmanager
     async def _janitor_lifespan(app: FastAPI):

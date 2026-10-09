@@ -7,6 +7,7 @@ Secure, SameSite=lax. CSRF: same-site cookie + POST-only mutations.
 
 from __future__ import annotations
 
+import logging
 import secrets
 
 from fastapi import APIRouter, Form, HTTPException, Request
@@ -41,6 +42,7 @@ def register_admin_routes(
         return RedirectResponse("/admin/login", status_code=303)
 
     login_limiter = RateLimiter(limit=5, window_seconds=900)  # 5 attempts / 15 min
+    logger = logging.getLogger("tailgate")
 
     def client_ip(request: Request) -> str:
         cf_ip = request.headers.get("cf-connecting-ip", "").strip()
@@ -70,9 +72,11 @@ def register_admin_routes(
     @router.post("/login")
     async def login(request: Request, password: str = Form(...)):
         if not login_limiter.allow(client_ip(request)):
+            logger.warning("admin_login_rate_limited from %s", client_ip(request))
             raise HTTPException(status_code=429, detail="Too many attempts — wait 15 minutes")
         expected = config.server.admin.password
         if not expected or not secrets.compare_digest(password, expected):
+            logger.warning("admin_login_failed from %s", client_ip(request))
             return templates.TemplateResponse(
                 request, "admin/login.html", {"error": "Wrong password"}, status_code=401
             )
@@ -82,7 +86,10 @@ def register_admin_routes(
             signer.dumps({"admin": True}),
             httponly=True,
             samesite="lax",
-            secure=request.url.scheme == "https",  # Secure behind TLS (tunnel/prod)
+            # Always Secure: production sits behind the Cloudflare tunnel, and
+            # uvicorn sees plain http there — request.url.scheme can't be
+            # trusted to decide. Insecure only on localhost dev.
+            secure=True,
             max_age=60 * 60 * 12,
         )
         return response

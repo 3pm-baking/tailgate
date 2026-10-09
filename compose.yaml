@@ -7,6 +7,15 @@ services:
     build: .
     container_name: tailgate
     restart: unless-stopped
+    # Security-event logging (admin-login failures, 429 trips, rejected
+    # webhooks) needs bounded retention so it survives — docker's default
+    # json-file driver rotates silently at 5GB, losing history. 20MB × 10 ≈
+    # 3 months of low-volume events, queryable via docker logs.
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "10"
     ports:
       - "127.0.0.1:8010:8000" # tunnel terminates TLS; bind loopback only
     volumes:
