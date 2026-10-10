@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
 from typing import Any, Protocol
 
 import httpx2 as httpx
@@ -29,16 +29,19 @@ UNAVAILABLE = "unavailable"
 
 
 def round_trip_fee_cents(minutes_one_way: int, cents_per_hour: int) -> int:
-    """Fee for the round trip at ``cents_per_hour``.
+    """Fee for the round trip at ``cents_per_hour``, rounded up to the dollar.
 
     The customer pays for both legs: 15 minutes one way bills as 30 minutes,
     so 2000 cents/hour yields nothing at 0 min, 1000 at 15, and 2000 — the
-    cap for a provider-enforced 30-minute ceiling — at 30. Integer math via
-    Decimal so a rule in config is never expressed in float drift.
+    cap for a provider-enforced 30-minute ceiling — at 30. Between those,
+    the fee rounds UP to the next whole dollar: 20 minutes out is $14.00,
+    not $13.33. Integer math via Decimal so a rule in config is never
+    expressed in float drift.
     """
     billable_minutes = Decimal(minutes_one_way) * 2
     cents = billable_minutes * Decimal(cents_per_hour) / Decimal(60)
-    return int(cents.to_integral_value(rounding=ROUND_HALF_UP))
+    cents = cents.to_integral_value(rounding=ROUND_HALF_UP)
+    return int((Decimal(cents) / 100).to_integral_value(rounding=ROUND_CEILING)) * 100
 
 
 class RoutingUnavailable(Exception):

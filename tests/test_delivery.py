@@ -29,12 +29,18 @@ from tailgate.service import OrderError, TailgateService
 # ---------------------------------------------------------------------------
 
 
+def test_short_trips_round_up_to_the_dollar() -> None:
+    """2 minutes out is a 4-minute round trip: $0.13 of driving, billed as
+    the $2.00 whole-dollar minimum the fee display assumes."""
+    assert round_trip_fee_cents(2, 2000) == 200
+
+
 @pytest.mark.parametrize(
     ("minutes", "expected"),
     [
         (0, 0),
         (15, 1000),  # 30-minute round trip at $20/h
-        (20, 1333),  # 40 billed minutes, rounded to the nearest cent
+        (20, 1400),  # 40 billed minutes, rounded up to the whole dollar
         (30, 2000),  # the cap: a full hour at $20/h
     ],
 )
