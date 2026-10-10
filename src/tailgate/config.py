@@ -15,12 +15,38 @@ from pydantic import BaseModel, ConfigDict
 SCHEMA_VERSION = 1
 
 
+class DeliveryConfig(BaseModel):
+    """Address-based delivery quoting.
+
+    ``cents_per_hour`` plus ``max_one_way_minutes`` are the whole pricing
+    rule: the customer pays cents_per_hour for the round trip (there and
+    back), and delivery is not offered past the one-way cap. The provider
+    turns addresses into minutes; ``api_key`` comes from the environment in
+    production (never the YAML). Zone-priced drops keep working with
+    quoting disabled.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    enabled: bool = False
+    provider: str = "none"  # "none" | "google"
+    api_key: str | None = None
+    cents_per_hour: int = 2000
+    max_one_way_minutes: int = 30
+    # re-quoting the same address inside the TTL is answered from memory
+    cache_minutes: int = 240
+    request_timeout_seconds: float = 10.0
+
+
 class RateLimitConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     requests_per_minute: int = 30
     # households share one public IP — keep the order budget generous
     orders_per_hour_per_ip: int = 10
+    # quote lookups are cheap but hit a paid API; a generous customer needs
+    # a handful at most
+    quotes_per_hour_per_ip: int = 30
 
 
 class SpamConfig(BaseModel):
@@ -194,6 +220,7 @@ class TailgateConfig(BaseModel):
     server: ServerConfig = ServerConfig()
     merchant: MerchantConfig = MerchantConfig()
     orders: OrdersConfig = OrdersConfig()
+    delivery: DeliveryConfig = DeliveryConfig()
     rails: RailsConfig = RailsConfig()
     cancellation: CancellationConfig = CancellationConfig()
     newsletter: NewsletterConfig = NewsletterConfig()

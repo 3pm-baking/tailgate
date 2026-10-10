@@ -86,6 +86,15 @@ def main() -> None:
                 {"type": "file", "enabled": True, "outbox_dir": "/tmp/tailgate-notifications"}
             ],
         },
+        # address-delivery quoting: free, keyless open-distance provider;
+        # the delivery OPTIONS below carry zone fees as a demo fallback for
+        # when the public endpoint cannot answer
+        "delivery": {
+            "enabled": True,
+            "provider": "open-distance",
+            "cents_per_hour": 2000,
+            "max_one_way_minutes": 30,
+        },
     }
     cfg = load_config(data=data)
 
@@ -145,6 +154,7 @@ def main() -> None:
             pickup_at=pickup,
             points=(WEST_ASHVILLE_POINT,),
             caps={"german-cheesecake": 6, "apple-strudel": 12, "russian-pull-cake": 8},
+            delivery=True,
         )
 
     def black_mountain_drop(day, *, cutoff=None):
@@ -323,12 +333,15 @@ def build_drop(drop_id, *, cutoff, pickup_at, points, caps, caps_default=6, deli
     items = []
     for slug, product in DEMO_PRODUCTS.items():
         unit_name = product["unit"]
+        types = {FulfillmentType.PICKUP}
+        if delivery:
+            types.add(FulfillmentType.DELIVERY)
         units = [
             Unit(
                 name=unit_name,
                 price_cents=product["price_cents"],
                 price_source="retail",
-                fulfillment_types=frozenset({FulfillmentType.PICKUP}),
+                fulfillment_types=frozenset(types),
             )
         ]
         # whole-cake variant for slice-based products (9× slice, matching
@@ -363,6 +376,8 @@ def build_drop(drop_id, *, cutoff, pickup_at, points, caps, caps_default=6, deli
                     zones=("asheville-city",),
                     fee_tiers=(("asheville-city", 500),),
                     default_fee_cents=1000,
+                    # demo quoting origin: the market the drop is for
+                    origin=points[0].address,
                 ),
                 min_order_cents=4000,
             )

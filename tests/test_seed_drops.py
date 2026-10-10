@@ -40,14 +40,7 @@ def build(entry: dict, *, whole_multiplier: int = 9):
     catalog = {"items": [entry], "item_cap": 6, "total_cap": 100}
     if whole_multiplier:
         catalog["whole_multiplier"] = whole_multiplier
-    drop = seed_drops.build_drop(
-        "2026-10-13-west-asheville",
-        EVENT,
-        date(2026, 10, 13),
-        catalog,
-        cutoff_hours=48,
-        timezone="America/New_York",
-    )
+    drop = build_drop_with(catalog)
     return drop["items"][0]
 
 
@@ -90,12 +83,90 @@ def test_the_whole_carries_pickup_and_delivery() -> None:
 def test_cutoff_is_lead_time_before_pickup(cutoff_hours: int) -> None:
     drop = seed_drops.build_drop(
         "2026-10-13-west-asheville",
-        EVENT,
+        {**EVENT, "address": "718 Haywood Rd"},
         date(2026, 10, 13),
         {"items": [entry("x", unit="each", price_cents=100)], "item_cap": 6},
+        schedule={"timezone": "America/New_York", "delivery": {"units": []}},
         cutoff_hours=cutoff_hours,
         timezone="America/New_York",
     )
     pickup = drop["fulfillment_options"][0]
     assert pickup["cutoff"] < pickup["pickup_at"]
     assert pickup["pickup_at"].startswith("2026-10-13T15:30")
+
+
+# ---------------------------------------------------------------------------
+# delivery: the catalog delivery block turns into a fulfillment option
+# ---------------------------------------------------------------------------
+
+
+SCHEDULE = {
+    "timezone": "America/New_York",
+    "delivery": {"units": ["each"]},
+}
+
+
+def delivery_catalog(**fields) -> dict:
+    schedule = {**SCHEDULE, "delivery": {"units": ["each"], **fields}}
+    return {
+        "items": [entry("strudel", unit="each", price_cents=3000)],
+        "item_cap": 6,
+    }, schedule
+
+
+def build_drop_with(catalog: dict, address: str | None = None, schedule=None) -> dict:
+    if isinstance(catalog, tuple):
+        catalog, schedule = catalog
+    event = {**EVENT, **({"address": address} if address else {})}
+    return seed_drops.build_drop(
+        "2026-10-13-west-asheville",
+        event,
+        date(2026, 10, 13),
+        catalog,
+        schedule=schedule or SCHEDULE,
+        cutoff_hours=48,
+        timezone="America/New_York",
+    )
+
+
+def test_delivery_block_publishes_a_delivery_option() -> None:
+    drop = build_drop_with(delivery_catalog())
+    types = [o["type"] for o in drop["fulfillment_options"]]
+    assert types == ["pickup", "delivery"]
+    delivery = drop["fulfillment_options"][1]
+    assert delivery["cutoff"] < delivery["pickup_at"]
+    assert delivery["delivery"]["origin"] is None  # nothing configured to quote from
+
+
+def test_delivery_origin_defaults_to_the_event_address() -> None:
+    drop = build_drop_with(delivery_catalog(), address="718 Haywood Rd, Asheville")
+    assert drop["fulfillment_options"][1]["delivery"]["origin"] == ("718 Haywood Rd, Asheville")
+
+
+def test_delivery_marks_only_the_configured_units() -> None:
+    drop = build_drop_with(delivery_catalog())
+    units = {u["name"]: u for u in drop["items"][0]["units"]}
+    assert units["each"]["fulfillment_types"] == ["pickup", "delivery"]
+
+
+def test_without_delivery_units_units_stay_pickup_only() -> None:
+    """No delivery config in the schedule: nothing becomes deliverable."""
+    drop = build_drop_with(
+        {"items": [entry("strudel", unit="each", price_cents=3000)]},
+        schedule={"timezone": "America/New_York"},
+    )
+    units = {u["name"]: u for u in drop["items"][0]["units"]}
+    assert units["each"]["fulfillment_types"] == ["pickup"]
+    assert [o["type"] for o in drop["fulfillment_options"]] == ["pickup"]
+
+
+def test_delivery_min_order_travels_with_the_option() -> None:
+    drop = build_drop_with(delivery_catalog(min_order_cents=3000))
+    assert drop["fulfillment_options"][1]["min_order_cents"] == 3000
+
+
+def test_delivery_zone_fallback_travels_with_the_option() -> None:
+    drop = build_drop_with(delivery_catalog(default_fee_cents=1000, fee_tiers=[["close", 500]]))
+    delivery = drop["fulfillment_options"][1]["delivery"]
+    assert delivery["fee_tiers"] == [["close", 500]]
+    assert delivery["default_fee_cents"] == 1000

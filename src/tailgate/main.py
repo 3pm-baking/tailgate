@@ -29,6 +29,8 @@ def load_runtime_config(path: Path | None) -> TailgateConfig:
 
     if token := os.environ.get("SQUARE_ACCESS_TOKEN"):
         overlays.setdefault("rails", {}).setdefault("square", {})["access_token"] = token
+    if key := os.environ.get("ROUTES_API_KEY"):
+        overlays.setdefault("delivery", {})["api_key"] = key
     if key := os.environ.get("SQUARE_WEBHOOK_SIGNATURE_KEY"):
         overlays.setdefault("rails", {}).setdefault("square", {})["webhook_signature_key"] = key
     if loc := os.environ.get("SQUARE_LOCATION_ID"):

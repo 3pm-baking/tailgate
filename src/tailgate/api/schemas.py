@@ -16,6 +16,14 @@ class OrderLineSpec(BaseModel):
     zone: str = Field(default="", max_length=100)
 
 
+class QuoteRequest(BaseModel):
+    """Address-delivery fee quote. The address is checked against the drop's
+    pickup origin; no quote is stored."""
+
+    drop_id: str = Field(max_length=64)
+    address: str = Field(min_length=5, max_length=200)
+
+
 class CreateOrderRequest(BaseModel):
     drop_id: str = Field(max_length=64)
     fulfillment_type: str = Field(pattern="^(pickup|delivery)$")
@@ -25,6 +33,9 @@ class CreateOrderRequest(BaseModel):
     contact: str = Field(min_length=3, max_length=200)
     newsletter: bool = False
     rail: str | None = Field(default=None, max_length=32)
+    # where a delivery order should land; required for delivery when the
+    # instance runs address quoting, ignored otherwise
+    address: str | None = Field(default=None, max_length=200)
 
 
 class CancelRequest(BaseModel):

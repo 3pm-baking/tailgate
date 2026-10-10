@@ -472,3 +472,112 @@ class TestHostedForm:
         assert response.status_code == 200
         assert "<th>Subtotal</th>" in response.text
         assert "added at checkout" not in response.text
+
+
+class TestDeliveryQuote:
+    """POST /api/v1/quote — address -> fee, with the quoter injected."""
+
+    @pytest.fixture()
+    def quote_app(self, app, monkeypatch):
+        """App whose service holds a fake routing quoter (15 min one way)."""
+        from tailgate.delivery import (
+            DeliveryQuoter,
+        )
+
+        class FakeProvider:
+            def __init__(self) -> None:
+                self.minutes = 15
+                self.calls = 0
+
+            async def one_way_minutes(self, origin: str, destination: str) -> int:
+                self.calls += 1
+                return self.minutes
+
+        provider = FakeProvider()
+        quoter = DeliveryQuoter(
+            provider, cents_per_hour=2000, max_one_way_minutes=30, cache_seconds=3600
+        )
+        service = app.state.tailgate_service
+        original = service.quoter
+        service.quoter = quoter
+        app.state.fake_provider = provider
+        yield app
+        service.quoter = original
+
+    @pytest.fixture()
+    def quote_client(self, quote_app) -> TestClient:
+        return TestClient(quote_app, base_url="https://testserver")
+
+    @pytest.fixture()
+    def seeded_delivery_storage(self, quote_app, storage):
+        storage.upsert_drop(
+            make_drop(
+                "d1",
+                delivery=True,
+                origin="718 Haywood Rd",
+                delivery_cutoff=NOW + timedelta(days=2),
+            )
+        )
+        return storage
+
+    def test_quote_returns_fee_and_policy(
+        self, quote_client: TestClient, seeded_delivery_storage
+    ) -> None:
+        response = quote_client.post(
+            "/api/v1/quote", json={"drop_id": "d1", "address": "22 Haywood Rd"}
+        )
+        assert response.status_code == 200
+        data = response.json()
+        assert data["ok"] is True
+        assert data["minutes_one_way"] == 15
+        assert data["fee_cents"] == 1000
+        assert data["max_one_way_minutes"] == 30
+        assert data["cents_per_hour"] == 2000
+
+    def test_quote_caches_the_same_address(
+        self, quote_client: TestClient, seeded_delivery_storage, quote_app
+    ) -> None:
+        for _ in range(2):
+            quote_client.post("/api/v1/quote", json={"drop_id": "d1", "address": "22 Haywood Rd"})
+        assert quote_app.state.fake_provider.calls == 1
+
+    def test_quote_too_far_is_customer_safe(
+        self, quote_client: TestClient, seeded_delivery_storage, quote_app
+    ) -> None:
+        quote_app.state.fake_provider.minutes = 45
+        response = quote_client.post("/api/v1/quote", json={"drop_id": "d1", "address": "Too far"})
+        assert response.status_code == 200
+        data = response.json()
+        assert data["ok"] is False
+        assert data["reason"] == "too_far"
+
+    def test_quote_rate_limited_per_ip(self, quote_client: TestClient) -> None:
+        from tailgate.config import TailgateConfig
+
+        assert isinstance(quote_client.app.state.tailgate_service.config, TailgateConfig)
+        # exhaust the quotes-per-hour budget (default 30) with a bogus drop id
+        for _ in range(30):
+            response = quote_client.post(
+                "/api/v1/quote", json={"drop_id": "ghost", "address": "22 Haywood Rd"}
+            )
+            assert response.status_code in (200, 400)
+        response = quote_client.post(
+            "/api/v1/quote", json={"drop_id": "ghost", "address": "22 Haywood Rd"}
+        )
+        assert response.status_code == 429
+
+    def test_delivery_order_charges_the_quoted_fee(
+        self, quote_client: TestClient, seeded_delivery_storage
+    ) -> None:
+        body = {
+            **ORDER_BODY,
+            "fulfillment_type": "delivery",
+            "pickup_point": None,
+            "lines": [{"item": "cheesecake", "unit": "whole", "quantity": 1}],
+            "address": "22 Haywood Rd, Asheville",
+        }
+        response = quote_client.post("/api/v1/orders", json=body)
+        assert response.status_code == 201, response.json()
+        data = response.json()
+        # whole $45.00 + $10.00 fee
+        assert data["total_cents"] == 5500

@@ -15,6 +15,7 @@ from decimal import Decimal
 
 from .config import TailgateConfig
 from .cutoff import cancellation_open, check_cutoff, next_open_drop
+from .delivery import TOO_FAR, UNAVAILABLE, DeliveryQuoter, build_quoter
 from .models import (
     Drop,
     FulfillmentType,
@@ -51,12 +52,16 @@ class TailgateService:
         rails: dict[str, Rail],
         newsletter=None,
         notifier=None,
+        quoter: DeliveryQuoter | None = None,
     ) -> None:
         self.config = config
         self.storage = storage
         self.rails = rails
         self.newsletter = newsletter  # optional NewsletterClient
         self.notifier = notifier  # optional EmailNotifier
+        # address-based quoting when the instance configures a provider;
+        # tests inject a quoter with a fake provider
+        self.quoter = quoter if quoter is not None else build_quoter(config)
         self._token_signer = None  # lazily built (itsdangerous) from admin.session_secret
         self._recovery_signer_cache = None
         from .notifications import NotificationHub, build_routes
@@ -159,7 +164,41 @@ class TailgateService:
             "contact_masked": masked,
         }
 
-    # -- availability ------------------------------------------------------
+    # -- delivery quoting -------------------------------------------------
+    def _delivery_origin(self, drop: Drop, option) -> str | None:
+        """Where delivery drives from: an explicit origin on the delivery
+        option, else the drop's pickup-point address (the same market)."""
+        if option.delivery is not None and option.delivery.origin:
+            return option.delivery.origin
+        for other in drop.fulfillment_options:
+            for point in other.pickup_points:
+                if point.address:
+                    return point.address
+        return None
+
+    async def quote_delivery(self, drop_id: str, address: str) -> dict:
+        """Address -> {ok, minutes_one_way, fee_cents | reason, message}.
+
+        Soft failures return ``ok: False`` with a customer-safe message;
+        hard input problems raise ``OrderError``. Nothing is stored — the
+        order creation re-quotes authoritatively via the shared cache.
+        """
+        drop = self.storage.get_drop(drop_id)
+        if drop is None:
+            raise OrderError("unknown_drop", "That pickup window no longer exists.")
+        option = self._option_or_error(drop, FulfillmentType.DELIVERY)
+        origin = self._delivery_origin(drop, option)
+        if origin is None or self.quoter is None:
+            return {
+                "ok": False,
+                "reason": UNAVAILABLE,
+                "message": "Delivery from this location cannot be quoted right now.",
+            }
+        result = await self.quoter.quote(origin, address)
+        result["max_one_way_minutes"] = self.quoter.max_one_way_minutes
+        result["cents_per_hour"] = self.quoter.cents_per_hour
+        return result
+
     def availability(self, now: datetime | None = None) -> dict:
         """Public availability snapshot: open drops, items, remaining counts.
 
@@ -197,10 +236,24 @@ class TailgateService:
                         ],
                         "delivery": {
                             "zones": list(option.delivery.zones),
+                            # the items-only delivery minimum travels with
+                            # availability so the cart can grey the option
+                            # out before checkout instead of erroring after
+                            "min_order_cents": option.min_order_cents,
                             "fee_tiers": [
                                 [zone, cents] for zone, cents in option.delivery.fee_tiers
                             ],
                             "default_fee_cents": option.delivery.default_fee_cents,
+                            "origin": option.delivery.origin,
+                            # pricing rule travels with availability so the
+                            # front end never bakes its own copy
+                            "quote": {
+                                "enabled": self.quoter is not None,
+                                "max_one_way_minutes": self.config.delivery.max_one_way_minutes,
+                                "cents_per_hour": self.config.delivery.cents_per_hour,
+                            }
+                            if option.delivery
+                            else None,
                         }
                         if option.delivery
                         else None,
@@ -256,6 +309,7 @@ class TailgateService:
         customer_contact: str,
         newsletter_opt_in: bool = False,
         rail_slug: str | None = None,
+        address: str | None = None,
         now: datetime | None = None,
     ) -> CreateResult:
         now = now or datetime.now(UTC)
@@ -286,8 +340,34 @@ class TailgateService:
                 f"${Decimal(option.min_order_cents) / 100:.2f} in items.",
             )
 
-        # delivery fee (tiered by zone; server-computed)
-        fee_cents = self._delivery_fee(drop, option, lines_spec)
+        # delivery fee: authoritative re-quote from the customer's address
+        # when quoting is configured, else the zone/default tier
+        delivery_address: str | None = None
+        if ftype is FulfillmentType.DELIVERY:
+            if self.quoter is not None:
+                if not address or not address.strip():
+                    raise OrderError("address_required", "Enter a delivery address.")
+                origin = self._delivery_origin(drop, option)
+                if origin is None:
+                    raise OrderError(
+                        "quote_unavailable",
+                        "Delivery from this location cannot be quoted right now.",
+                    )
+                quote = await self.quoter.quote(origin, address)
+                if not quote["ok"]:
+                    if quote["reason"] is TOO_FAR:
+                        raise OrderError("too_far", quote["message"])
+                    raise OrderError(
+                        "quote_unavailable",
+                        "Delivery to this address could not be priced right now — "
+                        "try again shortly.",
+                    )
+                fee_cents = quote["fee_cents"]
+                delivery_address = address.strip()
+            else:
+                fee_cents = self._delivery_fee(drop, option, lines_spec)
+        else:
+            fee_cents = 0
 
         # pickup point validation
         if ftype is FulfillmentType.PICKUP and (
@@ -321,6 +401,7 @@ class TailgateService:
             lines=tuple(lines),
             customer_name=customer_name,
             customer_contact=customer_contact,
+            delivery_address=delivery_address,
             rail=rail.slug,
             total_cents=item_total,
             fee_cents=fee_cents,
@@ -368,7 +449,11 @@ class TailgateService:
             order = order.model_copy(update={"rail_ref": _extract_ref(payment)})
         await self._maybe_subscribe(order)
         self.notifications.dispatch(
-            "order.created", order, at=now, pickup=self._pickup_details(drop, option)
+            "order.created",
+            order,
+            at=now,
+            pickup=self._pickup_details(drop, option),
+            delivery_address=order.delivery_address,
         )
         return CreateResult(order=order, payment=payment, status_token=token)
 
@@ -448,6 +533,8 @@ class TailgateService:
         notes hard (~80 chars), so this stays short — the self-service manage
         pointer rides separately in ``manage_note``."""
         parts = []
+        if option.type is FulfillmentType.DELIVERY and order.delivery_address:
+            parts.append(f"Delivery to: {order.delivery_address[:60]}")
         if option.type is FulfillmentType.PICKUP and order.pickup_point_slug:
             point = next(
                 (p for p in option.pickup_points if p.slug == order.pickup_point_slug), None
@@ -537,6 +624,7 @@ class TailgateService:
                     result,
                     at=updated.paid_at,
                     pickup=self._pickup_details(drop, option, order) if option else {},
+                    delivery_address=result.delivery_address,
                 )
             return result
         return order

@@ -2,6 +2,15 @@
 # Copy and edit for your own events. Dates, slugs, and windows are yours to
 # define; the script turns each upcoming date into one drop.
 timezone: America/New_York
+
+# Optional: publishes a delivery fulfillment option on every drop.
+# units    — unit names (from the catalog) customers may order for delivery
+# origin   — defaults to each event's own address (the quoting start point)
+# The fee RULE itself (cents per hour, max one-way range) lives in the
+# service instance's config, not here.
+delivery:
+  units: [whole, each]
+
 events:
   - slug: my-market
     label: My Market

@@ -39,9 +39,11 @@ def event_payload(
     at: datetime | None = None,
     pickup: dict[str, str] | None = None,
     tax_percent: float | None = None,
+    delivery_address: str | None = None,
 ) -> dict[str, Any]:
     """Transport-agnostic event payload. ``pickup`` (optional) carries
-    human-readable fulfillment references: {"label", "when"}.
+    human-readable fulfillment references: {"label", "when"};
+    ``delivery_address`` rides as-is so the destination is known.
 
     ``total_cents`` is the pre-tax subtotal: when ``tax_percent`` is set the
     rail adds tax on top at Square checkout, so the charged total is
@@ -62,6 +64,7 @@ def event_payload(
         "pickup_point": order.pickup_point_slug,
         "pickup_label": (pickup or {}).get("label"),
         "pickup_when": (pickup or {}).get("when"),
+        "delivery_address": delivery_address or order.delivery_address,
         "at": (at or datetime.now(UTC)).isoformat(),
     }
 
@@ -123,6 +126,12 @@ class DiscordRoute(Route):
                 {"name": "Items", "value": lines or "—"},
                 {"name": "Customer", "value": payload["customer_name"] or "—", "inline": True},
                 {"name": "Pickup", "value": pickup_value(payload), "inline": True},
+                # delivery destination when the order carries one; else absent
+                *(
+                    [{"name": "Deliver to", "value": payload["delivery_address"]}]
+                    if payload.get("delivery_address")
+                    else []
+                ),
             ],
             "timestamp": payload["at"],
             "footer": {"text": "tailgate"},
@@ -199,6 +208,7 @@ class NotificationHub:
         order: Order,
         at: datetime | None = None,
         pickup: dict[str, str] | None = None,
+        delivery_address: str | None = None,
     ) -> None:
         """Fire-and-forget: never raises, never blocks the caller.
 
@@ -206,7 +216,14 @@ class NotificationHub:
         on that loop; without a loop (sync callers) it runs on a daemon
         thread with its own loop.
         """
-        payload = event_payload(event, order, at, pickup, tax_percent=self.tax_percent)
+        payload = event_payload(
+            event,
+            order,
+            at,
+            pickup,
+            tax_percent=self.tax_percent,
+            delivery_address=delivery_address,
+        )
         for route in self.routes:
             if not route.handles(event):
                 continue

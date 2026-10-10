@@ -94,6 +94,7 @@ def make_drop(
     delivery: bool = False,
     min_order_cents: int | None = None,
     fee_tiers: tuple[tuple[str, int], ...] = (),
+    origin: str | None = None,
 ) -> Drop:
     items = items or (make_item(),)
     if item_caps is None:
@@ -116,6 +117,7 @@ def make_drop(
                     zones=("asheville-city",),
                     fee_tiers=fee_tiers or (("asheville-city", 500),),
                     default_fee_cents=1000,
+                    origin=origin,
                 ),
                 min_order_cents=min_order_cents,
             )

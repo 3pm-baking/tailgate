@@ -84,13 +84,19 @@ class PickupPoint(BaseModel):
 
 
 class DeliveryOption(BaseModel):
-    """Delivery fulfillment for a drop."""
+    """Delivery fulfillment for a drop.
+
+    ``origin`` is where the delivery originates — the pickup location's own
+    address — so an address-based quoter can measure drive time. Without it
+    (or without a quoting provider) customers fall back to zone pricing.
+    """
 
     model_config = ConfigDict(frozen=True)
 
     zones: tuple[str, ...] = ()
     fee_tiers: tuple[tuple[str, int], ...] = ()  # (zone, fee_cents), first match wins
     default_fee_cents: int = 0
+    origin: str | None = None  # quoted drive time starts here
 
 
 class FulfillmentOption(BaseModel):
@@ -169,6 +175,7 @@ class Order(BaseModel):
     rail_ref: str | None = None  # opaque provider reference (session/payment id)
     total_cents: int = 0  # items only; fees are rail-side line items
     fee_cents: int = 0
+    delivery_address: str | None = None  # where the order was delivered
     created_at: datetime | None = None
     paid_at: datetime | None = None
     fulfilled_at: datetime | None = None

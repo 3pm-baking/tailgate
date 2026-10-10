@@ -27,7 +27,7 @@ from ..rails.cash import CashRail
 from ..rails.square import SquareRail
 from ..service import OrderError, TailgateService
 from ..storage.sqlite import SQLiteStorage
-from .schemas import CreateOrderRequest
+from .schemas import CreateOrderRequest, QuoteRequest
 
 TEMPLATES_DIR = Path(__file__).parent.parent / "templates"
 
@@ -113,6 +113,8 @@ def create_app(config_path=None, config=None) -> FastAPI:
     lookup_limiter = RateLimiter(
         cfg.notifier.lookup_emails_per_contact_per_hour, window_seconds=3600
     )
+    # quoting hits a paid routing API; its budget is its own
+    quote_limiter = RateLimiter(cfg.server.rate_limit.quotes_per_hour_per_ip, window_seconds=3600)
 
     if not cfg.server.admin.password or not cfg.server.admin.session_secret:
         logging.getLogger("tailgate").warning(
@@ -186,6 +188,35 @@ def create_app(config_path=None, config=None) -> FastAPI:
         guard(request)
         return service_instance.availability()
 
+    @app.post("/api/v1/quote")
+    async def quote_delivery(request: Request) -> JSONResponse:
+        """Address -> {ok, minutes_one_way, fee_cents | reason, message}.
+
+        Free of side effects: nothing stored, so a frontend can quote before
+        the cart holds anything. Per-IP budgeted separately because each
+        uncached quote costs the routing provider a billable event.
+        """
+        guard(request)
+        if not quote_limiter.allow(client_ip(request)):
+            logger.warning("quote_rate_limit: 429 from %s", client_ip(request))
+            raise HTTPException(status_code=429, detail="Too many quotes — try again later")
+        body = await request.json()
+        try:
+            spec = QuoteRequest.model_validate(body)
+        except ValidationError:
+            return JSONResponse(
+                {"error": "invalid_input", "message": "Invalid quote request."},
+                status_code=422,
+            )
+        try:
+            result = await service_instance.quote_delivery(spec.drop_id, spec.address)
+        except OrderError as exc:
+            return JSONResponse(
+                {"error": exc.reason, "message": exc.message},
+                status_code=400,
+            )
+        return JSONResponse(result)
+
     @app.post("/api/v1/orders")
     async def create_order(request: Request) -> JSONResponse:
         guard(request)
@@ -218,6 +249,7 @@ def create_app(config_path=None, config=None) -> FastAPI:
                 customer_contact=spec.contact,
                 newsletter_opt_in=spec.newsletter,
                 rail_slug=spec.rail,
+                address=spec.address,
             )
         except OrderError as exc:
             status = 400 if exc.reason != "past_cutoff" else 409

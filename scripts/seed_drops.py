@@ -9,6 +9,12 @@ Input formats (see docs/examples/ for a filled-in example):
 
     schedule.yaml — recurring selling events:
         timezone: America/New_York
+        delivery:                        # optional: publishes a delivery option
+            units: [whole, each]         # unit names orderable for delivery
+            min_order_cents: 3000        # optional items-only minimum
+            fee_tiers: [[near, 500]]     # optional zone fallback pricing
+            default_fee_cents: 0
+            origin: 123 Main St          # optional; defaults to the event address
         events:
           - slug: my-market
             label: My Market
@@ -82,11 +88,22 @@ def event_dates(schedule: dict, within: date) -> list[date]:
     return sorted(set(dates))
 
 
+def _delivery_units(schedule: dict) -> list[str]:
+    """Unit names orderable for delivery (schedule ``delivery.units``).
+
+    Delivery lives in the SCHEDULE, not the catalog: the catalog file is a
+    generated artifact of the site's product data, and policy that would be
+    stripped on the next regeneration is policy that silently disappears.
+    """
+    return [str(u) for u in (schedule.get("delivery", {}) or {}).get("units", []) or []]
+
+
 def build_drop(
     drop_id: str,
     event: dict,
     event_day: date,
     catalog: dict,
+    schedule: dict,
     *,
     cutoff_hours: int,
     timezone: str,
@@ -119,7 +136,52 @@ def build_drop(
                     "fulfillment_types": ["pickup", "delivery"],
                 }
             )
+        # mark only the units the instance offers for delivery: each unit
+        # keeps its own price wherever it is orderable
+        deliverable = set(_delivery_units(schedule))
+        if deliverable:
+            for u in units:
+                if u["name"] in deliverable and "delivery" not in u["fulfillment_types"]:
+                    u["fulfillment_types"] = ["pickup", "delivery"]
         items.append({"slug": entry["slug"], "name": entry["name"], "units": units})
+
+    options = [
+        {
+            "type": "pickup",
+            "cutoff": cutoff.isoformat(),
+            "pickup_at": pickup_at.isoformat(),
+            "pickup_points": [
+                {
+                    "slug": event["slug"],
+                    "label": event["label"],
+                    "window_start": event["window_start"],
+                    "window_end": event["window_end"],
+                    **({"address": event["address"]} if event.get("address") else {}),
+                }
+            ],
+        }
+    ]
+    delivery_cfg = schedule.get("delivery") or {}
+    if delivery_cfg:
+        # delivery closes with the pickup window; the fee rule itself lives
+        # in instance config (delivery.cents_per_hour etc.), and the quoter
+        # measures from this event's address
+        delivery: dict = {
+            "zones": list(delivery_cfg.get("zones", [])),
+            "fee_tiers": [list(tier) for tier in (delivery_cfg.get("fee_tiers") or [])],
+            "default_fee_cents": int(delivery_cfg.get("default_fee_cents", 0)),
+            "origin": delivery_cfg.get("origin") or event.get("address"),
+        }
+        option: dict = {
+            "type": "delivery",
+            "cutoff": cutoff.isoformat(),
+            "pickup_at": pickup_at.isoformat(),
+            "delivery": delivery,
+        }
+        if delivery_cfg.get("min_order_cents") is not None:
+            option["min_order_cents"] = int(delivery_cfg["min_order_cents"])
+        options.append(option)
+
     return {
         "id": drop_id,
         "timezone": timezone,
@@ -128,22 +190,7 @@ def build_drop(
             "item_caps": {e["slug"]: int(catalog.get("item_cap", 6)) for e in catalog["items"]},
             "total_cap": int(catalog.get("total_cap", 100)),
         },
-        "fulfillment_options": [
-            {
-                "type": "pickup",
-                "cutoff": cutoff.isoformat(),
-                "pickup_at": pickup_at.isoformat(),
-                "pickup_points": [
-                    {
-                        "slug": event["slug"],
-                        "label": event["label"],
-                        "window_start": event["window_start"],
-                        "window_end": event["window_end"],
-                        **({"address": event["address"]} if event.get("address") else {}),
-                    }
-                ],
-            }
-        ],
+        "fulfillment_options": options,
     }
 
 
@@ -212,6 +259,7 @@ def main() -> int:
                     event,
                     event_day,
                     catalog,
+                    schedule=schedule,
                     cutoff_hours=args.cutoff_hours,
                     timezone=timezone,
                 )
