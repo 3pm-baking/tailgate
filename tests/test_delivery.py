@@ -132,9 +132,11 @@ class FakeProvider:
     def __init__(self, minutes: int) -> None:
         self.minutes = minutes
         self.calls = 0
+        self.origins: list[str] = []
 
     async def one_way_minutes(self, origin: str, destination: str) -> int:
         self.calls += 1
+        self.origins.append(origin)
         return self.minutes
 
 
@@ -429,6 +431,49 @@ async def test_availability_carries_quote_policy(delivery_service: TailgateServi
     assert option["delivery"]["quote"]["enabled"] is True
     assert option["delivery"]["quote"]["max_one_way_minutes"] == 30
     assert option["delivery"]["quote"]["cents_per_hour"] == 2000
+
+
+@pytest.mark.anyio
+async def test_origin_never_reaches_the_wire(delivery_service: TailgateService) -> None:
+    """The bakery origin is config-side only: no availability payload, no
+    quote response, nothing the frontend can read carries an address."""
+    import json
+
+    availability = delivery_service.availability()
+    serialized = json.dumps(availability)
+    # the delivery_service fixture's drop origin is '718 Haywood Rd'
+    assert "Haywood" not in serialized
+    quote = await delivery_service.quote_delivery("d1", "22 Haywood Rd")
+    assert "Haywood" not in json.dumps(quote)
+
+
+@pytest.mark.anyio
+async def test_config_origin_wins_over_the_drop(tmp_path) -> None:
+    """delivery.origin in instance config is the A; a drop-level origin is
+    only a fallback for applications that do not configure one."""
+    from tailgate.rails.cash import CashRail
+    from tailgate.storage.sqlite import SQLiteStorage
+    from tests.conftest import make_drop
+
+    config = delivery_config(tmp_path)
+    config = config.model_copy(
+        update={
+            "delivery": config.delivery.model_copy(
+                update={"origin": "1 Example Street, Anytown, ST 00000"}
+            )
+        }
+    )
+    storage = SQLiteStorage(config.server.db_path)
+    storage.migrate()
+    drop = make_drop("d1", delivery=True, origin="718 Haywood Rd")
+    storage.upsert_drop(drop)
+    provider = FakeProvider(15)
+    fake = DeliveryQuoter(provider, cents_per_hour=2000)
+    service = TailgateService(config, storage, {"cash": CashRail()}, quoter=fake)
+
+    await service.quote_delivery("d1", "22 Haywood Rd")
+    # the provider's first argument IS the origin the quote measured from
+    assert provider.origins == ["1 Example Street, Anytown, ST 00000"]
 
 
 # ---------------------------------------------------------------------------

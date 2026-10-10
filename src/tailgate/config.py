@@ -29,13 +29,17 @@ class DeliveryConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     enabled: bool = False
-    provider: str = "none"  # "none" | "google"
+    provider: str = "none"  # "none" | "open-distance" | "google"
     api_key: str | None = None
     cents_per_hour: int = 2000
     max_one_way_minutes: int = 30
     # re-quoting the same address inside the TTL is answered from memory
     cache_minutes: int = 240
     request_timeout_seconds: float = 10.0
+    # Where delivery drives FROM: the instance's own origin (e.g. the bakery
+    # or home kitchen), never a customer-visible value on the wire. The
+    # customer types the destination; every quote measures from here.
+    origin: str | None = None
 
 
 class RateLimitConfig(BaseModel):
