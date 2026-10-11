@@ -231,3 +231,17 @@ class TestDeliveryLinks:
         assert fields["Manage"].startswith("[Manage pre-order](https://order.example.com")
         assert "token" not in fields["Manage"]
         assert embed.get("url") == "https://order.example.com/orders/"
+
+    async def test_deliver_on_offers_google_and_ics(self) -> None:
+        payload = event_payload(
+            "order.created",
+            make_order(status="pending"),
+            at=NOW,
+            delivery_address="60 Asheland Ave, Asheville, NC 28801",
+            delivery_date="2026-10-16",
+            ics_url="https://order.example.com/api/v1/ics?date=2026-10-16",
+        )
+        embed = await self._embed_for(payload)
+        fields = {f["name"]: f["value"] for f in embed["fields"]}
+        assert "calendar.google.com" in fields["Deliver on"], "google one-click"
+        assert "/api/v1/ics?date=" in fields["Deliver on"], "an .ics for any app"
