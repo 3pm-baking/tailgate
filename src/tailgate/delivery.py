@@ -261,7 +261,7 @@ class DeliveryQuoter:
                 "message": "Delivery time for this address could not be checked right now.",
             }
         logger.info(
-            "quote provider=%s outcome=%s one_way=%dm elapsed=%.2fs cache_hit=%s",
+            "quote provider=%s outcome=%s one_way=%dm elapsed=%.2fs",
             type(self.provider).__name__,
             ("too_far" if minutes > self.max_one_way_minutes else "quoted"),
             minutes,
