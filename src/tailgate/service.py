@@ -492,6 +492,7 @@ class TailgateService:
             pickup=self._pickup_details(drop, option),
             delivery_address=order.delivery_address,
             delivery_date=order.delivery_date,
+            manage_url=self._manage_url(),
         )
         return CreateResult(order=order, payment=payment, status_token=token)
 
@@ -586,6 +587,13 @@ class TailgateService:
                 parts.append(f"Pickup: {point.label}{when}")
         return " ".join(parts)
 
+    def _manage_url(self) -> str | None:
+        """Tokenless find-my-order URL for staff links — no status token is
+        ever published in a Discord embed."""
+        if not self.config.server.site_origin:
+            return None
+        return f"{self.config.server.site_origin}/orders/"
+
     def _manage_note(self, order: Order) -> str | None:
         """Short self-service pointer for the receipt's payment_note line.
         Uses the tokenless find-my-order page — permanent status tokens never
@@ -664,6 +672,7 @@ class TailgateService:
                     pickup=self._pickup_details(drop, option, order) if option else {},
                     delivery_address=result.delivery_address,
                     delivery_date=result.delivery_date,
+                    manage_url=self._manage_url(),
                 )
             return result
         return order

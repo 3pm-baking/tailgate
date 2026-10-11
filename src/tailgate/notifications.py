@@ -14,7 +14,7 @@ import asyncio
 import json
 import logging
 import threading
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -41,10 +41,13 @@ def event_payload(
     tax_percent: float | None = None,
     delivery_address: str | None = None,
     delivery_date: str | None = None,
+    manage_url: str | None = None,
 ) -> dict[str, Any]:
     """Transport-agnostic event payload. ``pickup`` (optional) carries
     human-readable fulfillment references: {"label", "when"};
     ``delivery_address`` rides as-is so the destination is known.
+    ``manage_url`` is the tokenless find-my-order link — status tokens are
+    per-customer secrets and are never published in a Discord embed.
 
     ``total_cents`` is the pre-tax subtotal: when ``tax_percent`` is set the
     rail adds tax on top at Square checkout, so the charged total is
@@ -67,6 +70,7 @@ def event_payload(
         "pickup_when": (pickup or {}).get("when"),
         "delivery_address": delivery_address or order.delivery_address,
         "delivery_date": delivery_date or order.delivery_date,
+        "manage_url": manage_url,
         "at": (at or datetime.now(UTC)).isoformat(),
     }
 
@@ -104,6 +108,44 @@ def pickup_value(payload: dict[str, Any]) -> str:
     return f"{label} · {when}" if when else label
 
 
+def _discord_safe(text: str) -> str:
+    """Strips what Discord markdown parses or autolinks (brackets, parens,
+    URL schemes) so a customer-typed address can never smuggle a clickable
+    link into an embed field."""
+    for scheme in ("http://", "https://"):
+        text = text.replace(scheme, "")
+    for ch in "]()[":
+        text = text.replace(ch, "")
+    return text
+
+
+def maps_url(address: str) -> str:
+    """One-tap directions link for a delivery run: opencage-free, key-free."""
+    from urllib.parse import quote
+
+    return f"https://www.google.com/maps/search/?api=1&query={quote(address)}"
+
+
+def calendar_url(delivery_date: str, address: str, order_id: str) -> str:
+    """Google Calendar add-event template for the delivery day (all-day,
+    location = the address). No key; the operator saves it into their own
+    calendar."""
+    from urllib.parse import quote
+
+    compact = delivery_date.replace("-", "")
+    next_day_compact = (datetime.fromisoformat(delivery_date).date() + timedelta(days=1)).strftime(
+        "%Y%m%d"
+    )
+    params = {
+        "action": "TEMPLATE",
+        "text": f"Delivery run: 3pm pre-order {order_id}",
+        "dates": f"{compact}/{next_day_compact}",
+        "location": address,
+    }
+    query = "&".join(f"{k}={quote(v)}" for k, v in params.items())
+    return f"https://calendar.google.com/calendar/render?{query}"
+
+
 class DiscordRoute(Route):
     """Discord webhook: rich embed card."""
 
@@ -115,6 +157,23 @@ class DiscordRoute(Route):
         )
         tax_percent = payload.get("tax_percent")
         tax_line = f" +{tax_percent:g}% tax at checkout" if tax_percent is not None else ""
+        # delivery run links: destination opens Google Maps; the date opens a
+        # pre-filled all-day Google Calendar event for the run
+        maps_link = None
+        calendar_link = None
+        if payload.get("delivery_address") or payload.get("delivery_date"):
+            if payload.get("delivery_address"):
+                maps_link = (
+                    f"[{_discord_safe(payload['delivery_address'])}]"
+                    f"({maps_url(payload['delivery_address'])})"
+                )
+            if payload.get("delivery_date"):
+                run_url = calendar_url(
+                    payload["delivery_date"],
+                    payload.get("delivery_address") or "",
+                    payload["order_id"],
+                )
+                calendar_link = f"[Add {payload['delivery_date']} to calendar]({run_url})"
         embed = {
             "title": EVENT_TITLES.get(payload["event"], payload["event"]),
             "color": 0x1E7D3C if payload["event"] == "order.paid" else 0x8A8A8A,
@@ -128,18 +187,40 @@ class DiscordRoute(Route):
                 {"name": "Items", "value": lines or "—"},
                 {"name": "Customer", "value": payload["customer_name"] or "—", "inline": True},
                 {"name": "Pickup", "value": pickup_value(payload), "inline": True},
-                # delivery destination when the order carries one; else absent
+                # delivery run block: destination opens Google Maps, the
+                # date opens a pre-filled calendar event; markdown links
+                # render in non-inline fields, which is why these two are
+                # not inline
                 *(
                     [
-                        {"name": "Deliver to", "value": payload["delivery_address"]},
-                        {"name": "Deliver on", "value": payload["delivery_date"]},
+                        field
+                        for field in (
+                            (
+                                {"name": "Deliver to", "value": maps_link},
+                                {"name": "Deliver on", "value": calendar_link},
+                            )
+                            if (maps_link or calendar_link)
+                            else []
+                        )
+                        if field["value"]
                     ]
-                    if payload.get("delivery_address") or payload.get("delivery_date")
+                ),
+                # tokenless find-my-order page: links carry no status token
+                *(
+                    [
+                        {
+                            "name": "Manage",
+                            "value": f"[Manage pre-order]({payload['manage_url']})",
+                            "inline": True,
+                        }
+                    ]
+                    if payload.get("manage_url")
                     else []
                 ),
             ],
             "timestamp": payload["at"],
             "footer": {"text": "tailgate"},
+            "url": payload.get("manage_url"),
         }
         try:
             response = await self._client_or_default().post(
@@ -215,6 +296,7 @@ class NotificationHub:
         pickup: dict[str, str] | None = None,
         delivery_address: str | None = None,
         delivery_date: str | None = None,
+        manage_url: str | None = None,
     ) -> None:
         """Fire-and-forget: never raises, never blocks the caller.
 
@@ -230,6 +312,7 @@ class NotificationHub:
             tax_percent=self.tax_percent,
             delivery_address=delivery_address,
             delivery_date=delivery_date,
+            manage_url=manage_url,
         )
         for route in self.routes:
             if not route.handles(event):

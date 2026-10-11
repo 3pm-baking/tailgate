@@ -168,3 +168,66 @@ async def _drain_tasks() -> None:
     import asyncio
 
     await asyncio.sleep(0.05)
+
+
+class TestDeliveryLinks:
+    """Delivery embeds must be one-click actionable for the delivery run."""
+
+    async def _embed_for(self, payload) -> dict:
+        calls: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(request)
+            return httpx.Response(204)
+
+        route = DiscordRoute(
+            RouteConfig(type="discord", enabled=True, url="https://discord.com/api/webhooks/x"),
+            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+        assert await route.send(payload) is True
+        return json.loads(calls[0].content)["embeds"][0]
+
+    async def test_maps_and_calendar_links_in_delivery_fields(self) -> None:
+        payload = event_payload(
+            "order.created",
+            make_order(status="pending"),
+            at=NOW,
+            delivery_address="60 Asheland Ave, Asheville, NC 28801",
+            delivery_date="2026-10-16",
+        )
+        embed = await self._embed_for(payload)
+        fields = {f["name"]: f["value"] for f in embed["fields"]}
+        assert "google.com/maps/search" in fields["Deliver to"]
+        assert "[(" not in fields["Deliver to"], "no nested markdown brackets"
+        assert "calendar.google.com/calendar/render" in fields["Deliver on"]
+        assert "text=Delivery" in fields["Deliver on"]
+
+    async def test_address_cannot_smuggle_markdown(self) -> None:
+        payload = event_payload(
+            "order.created",
+            make_order(status="pending"),
+            at=NOW,
+            delivery_address="22 Evil [St](https://evil.example) Rd",
+            delivery_date="2026-10-16",
+        )
+        embed = await self._embed_for(payload)
+        fields = {f["name"]: f["value"] for f in embed["fields"]}
+        # the scheme is stripped so Discord cannot autolink a smuggled URL,
+        # and brackets/parens are gone so no markdown link can form: the
+        # field's ONLY link is our own maps link
+        assert "22 Evil Stevil.example" in fields["Deliver to"], "flattened to text"
+        assert fields["Deliver to"].count("](https://") == 1, "only the maps link survives"
+        assert "https://evil.example" not in fields["Deliver to"], "no smuggled scheme visible"
+
+    async def test_manage_url_embedded_tokenless(self) -> None:
+        payload = event_payload(
+            "order.created",
+            make_order(status="pending"),
+            at=NOW,
+            manage_url="https://order.example.com/orders/",
+        )
+        embed = await self._embed_for(payload)
+        fields = {f["name"]: f["value"] for f in embed["fields"]}
+        assert fields["Manage"].startswith("[Manage pre-order](https://order.example.com")
+        assert "token" not in fields["Manage"]
+        assert embed.get("url") == "https://order.example.com/orders/"
