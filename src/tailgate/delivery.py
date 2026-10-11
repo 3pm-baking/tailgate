@@ -81,12 +81,19 @@ class GoogleRoutesProvider:
                 "User-Agent": "tailgate/1.0 (+https://github.com/3pm-baking)",
             },
         )
-        self._field_mask = "distanceMatrix.elements.duration,distanceMatrix.elements.status"
+        self._field_mask = (
+            "distanceMatrix.elements.duration,"
+            "distanceMatrix.elements.status,"
+            "distanceMatrix.elements.condition"
+        )
 
     async def one_way_minutes(self, origin: str, destination: str) -> int:
+        # waypoints take plain address strings (the Waypoint.address field —
+        # `addressText` is not part of this API); Google geocodes them
+        # internally, so a quote is one round trip, no separate geocode step
         body = {
-            "origins": [{"waypoint": {"addressText": origin}}],
-            "destinations": [{"waypoint": {"addressText": destination}}],
+            "origins": [{"waypoint": {"address": origin}}],
+            "destinations": [{"waypoint": {"address": destination}}],
             "travelMode": "DRIVE",
         }
         try:
@@ -100,8 +107,15 @@ class GoogleRoutesProvider:
         if response.status_code != 200:
             raise RoutingUnavailable(f"routing API returned {response.status_code}")
         for element in response.json() or {}:
-            if element.get("status") not in (None, "OK"):
-                raise RoutingUnavailable(f"address did not map ({element.get('status')})")
+            # element may carry the bare condition or an error status
+            condition = element.get("condition")
+            if condition == "ROUTE_NOT_FOUND":
+                raise RoutingUnavailable("address did not map (ROUTE_NOT_FOUND)")
+            status = element.get("status")
+            # status is a google.rpc Status OBJECT here ({"code": 0} = OK),
+            # never the bare "OK" string
+            if isinstance(status, dict) and status.get("code", 0) != 0:
+                raise RoutingUnavailable(f"address did not map ({status.get('message') or status})")
             duration = element.get("duration", "")
             seconds = str(duration).removesuffix("s")
             if not seconds.isdigit():
@@ -227,16 +241,34 @@ class DeliveryQuoter:
             if entry is not None:
                 expires_at, value = entry
                 if expires_at > self.clock():
+                    logger.info(
+                        "quote provider=%s outcome=cached one_way=%dm elapsed=0.00s cache_hit=yes",
+                        type(self.provider).__name__,
+                        value.get("minutes_one_way", 0),
+                    )
                     return dict(value)
 
+        started = time.monotonic()
         try:
             minutes = await self.provider.one_way_minutes(origin, address)
         except RoutingUnavailable:
+            logger.info(
+                "quote provider=%s outcome=unavailable elapsed=%.2fs",
+                type(self.provider).__name__,
+                time.monotonic() - started,
+            )
             return {
                 "ok": False,
                 "reason": UNAVAILABLE,
                 "message": "Delivery time for this address could not be checked right now.",
             }
+        logger.info(
+            "quote provider=%s outcome=%s one_way=%dm elapsed=%.2fs cache_hit=%s",
+            type(self.provider).__name__,
+            ("too_far" if minutes > self.max_one_way_minutes else "quoted"),
+            minutes,
+            time.monotonic() - started,
+        )
 
         if minutes > self.max_one_way_minutes:
             result: dict[str, Any] = {

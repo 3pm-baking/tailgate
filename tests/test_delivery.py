@@ -72,11 +72,16 @@ def routes_handler(durations: list[str], *, status: int = 200) -> httpx.Response
 
 @dataclass
 class RecordingHandler:
-    """MockTransport handler that records request bodies and serves one answer."""
+    """MockTransport handler that records request bodies and serves one answer.
+
+    Serves the REAL Routes API wire shape: status is a google.rpc Status
+    object (code 0 = OK), condition carries ROUTE_EXISTS/ROUTE_NOT_FOUND,
+    and duration is a "Ns" string from the field mask."""
 
     duration_seconds: str | None = None
     status_code: int = 200
-    element_status: str | None = None
+    element_status: str | None = None  # error message for a Status object
+    element_condition: str | None = None  # ROUTE_NOT_FOUND etc.
 
     def __post_init__(self) -> None:
         self.calls: list[dict] = []
@@ -87,9 +92,14 @@ class RecordingHandler:
         self.calls.append(jsonlib.loads(request.content.decode()))
         if self.status_code != 200:
             return httpx.Response(self.status_code, json={"error": "boom"})
+        element: dict = {"duration": self.duration_seconds}
+        if self.element_condition is not None:
+            element["condition"] = self.element_condition
         if self.element_status is not None:
-            return httpx.Response(200, json=[{"status": self.element_status, "duration": "999s"}])
-        return httpx.Response(200, json=[{"status": "OK", "duration": self.duration_seconds}])
+            element["status"] = {"code": 3, "message": self.element_status}
+        else:
+            element["status"] = {"code": 0}
+        return httpx.Response(200, json=[element])
 
 
 def google_provider(handler) -> GoogleRoutesProvider:
@@ -104,8 +114,12 @@ async def test_google_provider_parses_duration() -> None:
     minutes = await google_provider(handler).one_way_minutes("a", "b")
     assert minutes == 16
     body = handler.calls[0]
-    assert body["origins"][0]["waypoint"]["addressText"] == "a"
-    assert body["destinations"][0]["waypoint"]["addressText"] == "b"
+    # waypoints take plain address strings under `address`
+    # (AddressText is not part of this API; Google geocodes inline - one call)
+    assert body["origins"][0]["waypoint"]["address"] == "a"
+    assert body["destinations"][0]["waypoint"]["address"] == "b"
+    # no routingPreference: traffic-aware would bill the Pro SKU
+    assert "routingPreference" not in body
     assert body["travelMode"] == "DRIVE"
 
 
@@ -118,7 +132,18 @@ async def test_google_provider_http_error_is_unavailable() -> None:
 
 @pytest.mark.anyio
 async def test_google_provider_bad_element_is_unavailable() -> None:
+    """status here is a google.rpc Status OBJECT (code != 0 = not OK), never
+    the bare string the legacy wire format answered with."""
     provider = google_provider(RecordingHandler(element_status="NOT_FOUND"))
+    with pytest.raises(RoutingUnavailable):
+        await provider.one_way_minutes("a", "b")
+
+
+@pytest.mark.anyio
+async def test_google_provider_route_not_found_condition() -> None:
+    handler = RecordingHandler(duration_seconds="999s")
+    handler.element_condition = "ROUTE_NOT_FOUND"
+    provider = google_provider(handler)
     with pytest.raises(RoutingUnavailable):
         await provider.one_way_minutes("a", "b")
 

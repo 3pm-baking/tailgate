@@ -31,6 +31,8 @@ services:
       SMTP2GO_USERNAME: ${SMTP2GO_USERNAME}
       SMTP2GO_PASSWORD: ${SMTP2GO_PASSWORD}
       DISCORD_WEBHOOK_URL: ${DISCORD_WEBHOOK_URL}
+      # quote routing (Routes API): the key lives in .env, never committed
+      ROUTES_API_KEY: ${ROUTES_API_KEY}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
       interval: 30s
