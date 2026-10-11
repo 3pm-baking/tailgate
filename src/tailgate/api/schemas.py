@@ -36,6 +36,9 @@ class CreateOrderRequest(BaseModel):
     # where a delivery order should land; required for delivery when the
     # instance runs address quoting, ignored otherwise
     address: str | None = Field(default=None, max_length=200)
+    # the day the customer wants delivery on: ISO date (YYYY-MM-DD), at
+    # least two calendar days out; delivery runs any day, not market days
+    delivery_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
 
 
 class CancelRequest(BaseModel):

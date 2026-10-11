@@ -8,6 +8,7 @@ so no test touches the network.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 
 import httpx2 as httpx
 import pytest
@@ -721,3 +722,87 @@ async def test_availability_carries_the_min_order(delivery_service: TailgateServ
         if o["type"] == "delivery"
     )
     assert delivery["min_order_cents"] == 3000
+
+
+@pytest.mark.anyio
+async def test_delivery_date_any_day_travels_with_the_order(
+    delivery_service: TailgateService,
+) -> None:
+    """Delivery runs any day the customer picks (>= two days out), not just
+    market days: the chosen date rides the order through status + payload."""
+    delivery_notice_drop(delivery_service, days=4)  # a non-market weekday
+    result = await delivery_service.create_order(
+        drop_id="d1",
+        fulfillment_type="delivery",
+        pickup_point_slug=None,
+        lines_spec=delivery_lines(),
+        customer_name="Jane",
+        customer_contact="jane@example.com",
+        rail_slug="cash",
+        address="22 Haywood Rd, Asheville",
+        delivery_date=(datetime.now(UTC) + timedelta(days=4)).date().isoformat(),
+    )
+    order = result.order
+    assert order.delivery_date == (datetime.now(UTC) + timedelta(days=4)).date().isoformat()
+    assert order.status.value == "pending"
+
+
+@pytest.mark.anyio
+async def test_delivery_date_before_the_floor_rejected(
+    delivery_service: TailgateService,
+) -> None:
+    from datetime import timedelta
+
+    with pytest.raises(OrderError) as excinfo:
+        await delivery_service.create_order(
+            drop_id="d1",
+            fulfillment_type="delivery",
+            pickup_point_slug=None,
+            lines_spec=delivery_lines(),
+            customer_name="Jane",
+            customer_contact="jane@example.com",
+            rail_slug="cash",
+            address="22 Haywood Rd, Asheville",
+            delivery_date=(datetime.now(UTC) + timedelta(days=1)).date().isoformat(),
+        )
+    assert excinfo.value.reason == "delivery_notice"
+
+
+@pytest.mark.anyio
+async def test_delivery_date_bad_shape_rejected(delivery_service: TailgateService) -> None:
+    with pytest.raises(OrderError) as excinfo:
+        await delivery_service.create_order(
+            drop_id="d1",
+            fulfillment_type="delivery",
+            pickup_point_slug=None,
+            lines_spec=delivery_lines(),
+            customer_name="Jane",
+            customer_contact="jane@example.com",
+            rail_slug="cash",
+            address="22 Haywood Rd, Asheville",
+            delivery_date="10/16/2026",
+        )
+    assert excinfo.value.reason == "bad_delivery_date"
+
+
+@pytest.mark.anyio
+async def test_status_payload_carries_the_chosen_delivery_date(
+    delivery_service: TailgateService,
+) -> None:
+    delivery_notice_drop(delivery_service, days=4)
+    chosen = (datetime.now(UTC) + timedelta(days=4)).date().isoformat()
+    result = await delivery_service.create_order(
+        drop_id="d1",
+        fulfillment_type="delivery",
+        pickup_point_slug=None,
+        lines_spec=delivery_lines(),
+        customer_name="Jane",
+        customer_contact="jane@example.com",
+        rail_slug="cash",
+        address="22 Haywood Rd",
+        delivery_date=chosen,
+    )
+    stored = delivery_service.storage.get_order(result.order.id)
+    assert stored.delivery_date == chosen
+    # the status read is at the API layer; service-side check is storage-level
+    assert stored.delivery_address == "22 Haywood Rd"

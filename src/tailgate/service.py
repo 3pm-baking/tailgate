@@ -10,7 +10,7 @@ import contextlib
 import secrets
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -319,6 +319,7 @@ class TailgateService:
         newsletter_opt_in: bool = False,
         rail_slug: str | None = None,
         address: str | None = None,
+        delivery_date: str | None = None,
         now: datetime | None = None,
     ) -> CreateResult:
         now = now or datetime.now(UTC)
@@ -337,13 +338,26 @@ class TailgateService:
                 "Orders for this pickup have closed. See the next available pickup.",
             )
 
-        # two-day notice on delivery, independent of the market cutoff: a
-        # delivery needs a floor of two calendar days between now and the
-        # delivery day, from any client — no stale page or crafted request
-        # can bypass the greyed-out UI state
-        if ftype is FulfillmentType.DELIVERY and option.pickup_at is not None:
-            delivery_day = option.pickup_at.date()
+        # two-day notice on delivery, independent of the market cutoff: the
+        # customer picks ANY day at least two calendar days out. The chosen
+        # date is authoritative (absent one, the drop's run date stands).
+        # Delivery is not anchored to market days — that was the wrong rule.
+        delivery_day_for_order = None
+        if ftype is FulfillmentType.DELIVERY:
             today_local = now.astimezone(ZoneInfo(drop.timezone)).date()
+            if delivery_date:
+                try:
+                    delivery_day = date.fromisoformat(delivery_date)
+                except ValueError:
+                    raise OrderError(
+                        "bad_delivery_date",
+                        "Pick a valid delivery date (YYYY-MM-DD).",
+                    ) from None
+                delivery_day_for_order = delivery_day
+            elif option.pickup_at is not None:
+                delivery_day = option.pickup_at.date()
+            else:
+                delivery_day = today_local
             if delivery_day < today_local + timedelta(days=2):
                 raise OrderError(
                     "delivery_notice",
@@ -424,6 +438,7 @@ class TailgateService:
             customer_name=customer_name,
             customer_contact=customer_contact,
             delivery_address=delivery_address,
+            delivery_date=delivery_day_for_order.isoformat() if delivery_day_for_order else None,
             rail=rail.slug,
             total_cents=item_total,
             fee_cents=fee_cents,
@@ -476,6 +491,7 @@ class TailgateService:
             at=now,
             pickup=self._pickup_details(drop, option),
             delivery_address=order.delivery_address,
+            delivery_date=order.delivery_date,
         )
         return CreateResult(order=order, payment=payment, status_token=token)
 
@@ -647,6 +663,7 @@ class TailgateService:
                     at=updated.paid_at,
                     pickup=self._pickup_details(drop, option, order) if option else {},
                     delivery_address=result.delivery_address,
+                    delivery_date=result.delivery_date,
                 )
             return result
         return order

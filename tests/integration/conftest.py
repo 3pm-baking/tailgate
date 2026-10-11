@@ -112,6 +112,9 @@ def journey_drop(
             FulfillmentOption(
                 type=FulfillmentType.DELIVERY,
                 cutoff=cutoff,
+                # the delivery run date on pickup_at; the two-day notice
+                # reads it when no explicit delivery date was chosen
+                pickup_at=cutoff,
                 delivery=DeliveryOption(
                     zones=("asheville-city",),
                     fee_tiers=(("asheville-city", 500),),

@@ -176,6 +176,9 @@ class Order(BaseModel):
     total_cents: int = 0  # items only; fees are rail-side line items
     fee_cents: int = 0
     delivery_address: str | None = None  # where the order was delivered
+    # delivery runs any day the customer picks (>= two days out); the drop
+    # anchors the bake batch and capacity, this date anchors the delivery run
+    delivery_date: str | None = None  # ISO yyyy-mm-dd, instance-picked
     created_at: datetime | None = None
     paid_at: datetime | None = None
     fulfilled_at: datetime | None = None

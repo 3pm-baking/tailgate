@@ -40,6 +40,7 @@ def event_payload(
     pickup: dict[str, str] | None = None,
     tax_percent: float | None = None,
     delivery_address: str | None = None,
+    delivery_date: str | None = None,
 ) -> dict[str, Any]:
     """Transport-agnostic event payload. ``pickup`` (optional) carries
     human-readable fulfillment references: {"label", "when"};
@@ -65,6 +66,7 @@ def event_payload(
         "pickup_label": (pickup or {}).get("label"),
         "pickup_when": (pickup or {}).get("when"),
         "delivery_address": delivery_address or order.delivery_address,
+        "delivery_date": delivery_date or order.delivery_date,
         "at": (at or datetime.now(UTC)).isoformat(),
     }
 
@@ -128,8 +130,11 @@ class DiscordRoute(Route):
                 {"name": "Pickup", "value": pickup_value(payload), "inline": True},
                 # delivery destination when the order carries one; else absent
                 *(
-                    [{"name": "Deliver to", "value": payload["delivery_address"]}]
-                    if payload.get("delivery_address")
+                    [
+                        {"name": "Deliver to", "value": payload["delivery_address"]},
+                        {"name": "Deliver on", "value": payload["delivery_date"]},
+                    ]
+                    if payload.get("delivery_address") or payload.get("delivery_date")
                     else []
                 ),
             ],
@@ -209,6 +214,7 @@ class NotificationHub:
         at: datetime | None = None,
         pickup: dict[str, str] | None = None,
         delivery_address: str | None = None,
+        delivery_date: str | None = None,
     ) -> None:
         """Fire-and-forget: never raises, never blocks the caller.
 
@@ -223,6 +229,7 @@ class NotificationHub:
             pickup,
             tax_percent=self.tax_percent,
             delivery_address=delivery_address,
+            delivery_date=delivery_date,
         )
         for route in self.routes:
             if not route.handles(event):

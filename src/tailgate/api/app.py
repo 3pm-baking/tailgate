@@ -254,6 +254,7 @@ def create_app(config_path=None, config=None) -> FastAPI:
                 newsletter_opt_in=spec.newsletter,
                 rail_slug=spec.rail,
                 address=spec.address,
+                delivery_date=spec.delivery_date,
             )
         except OrderError as exc:
             status = 400 if exc.reason != "past_cutoff" else 409
@@ -335,6 +336,8 @@ def create_app(config_path=None, config=None) -> FastAPI:
             "cancellable": order.status.value in ("pending", "paid"),
             "cancellation_deadline": cancellation_deadline,
             "tax_percent": cfg.rails.square.tax_percent,
+            "delivery_address": order.delivery_address,
+            "delivery_date": order.delivery_date,
         }
 
     @app.get("/api/v1/orders/{order_ref}/calendar.ics")
