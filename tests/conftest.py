@@ -113,6 +113,9 @@ def make_drop(
             FulfillmentOption(
                 type=FulfillmentType.DELIVERY,
                 cutoff=delivery_cutoff or (pickup_cutoff or NOW + timedelta(days=2)),
+                # seeded drops carry the delivery run date on pickup_at — the
+                # two-day notice and the site's date picker read it
+                pickup_at=delivery_cutoff or (pickup_cutoff or NOW + timedelta(days=2)),
                 delivery=DeliveryOption(
                     zones=("asheville-city",),
                     fee_tiers=fee_tiers or (("asheville-city", 500),),

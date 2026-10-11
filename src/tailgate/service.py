@@ -12,6 +12,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 from .config import TailgateConfig
 from .cutoff import cancellation_open, check_cutoff, next_open_drop
@@ -335,6 +336,19 @@ class TailgateService:
                 "past_cutoff",
                 "Orders for this pickup have closed. See the next available pickup.",
             )
+
+        # two-day notice on delivery, independent of the market cutoff: a
+        # delivery needs a floor of two calendar days between now and the
+        # delivery day, from any client — no stale page or crafted request
+        # can bypass the greyed-out UI state
+        if ftype is FulfillmentType.DELIVERY and option.pickup_at is not None:
+            delivery_day = option.pickup_at.date()
+            today_local = now.astimezone(ZoneInfo(drop.timezone)).date()
+            if delivery_day < today_local + timedelta(days=2):
+                raise OrderError(
+                    "delivery_notice",
+                    "Deliveries need two days notice. Pick a later date or choose pickup.",
+                )
 
         # resolve lines: unit eligibility + prices come from the drop's items
         lines = self._resolve_lines(drop, ftype, lines_spec)

@@ -612,6 +612,89 @@ async def test_config_disabled_builds_no_quoter(tmp_path) -> None:
     assert build_quoter(off) is None
 
 
+def delivery_notice_drop(delivery_service: TailgateService, days: int) -> None:
+    """Set the delivery run to `days` calendar days from now (0 = today,
+    2 = the first date the notice floor admits)."""
+    from datetime import UTC, datetime, timedelta
+
+    from tailgate.models import FulfillmentType
+
+    drop = delivery_service.storage.get_drop("d1")
+    option = next(o for o in drop.fulfillment_options if o.type is FulfillmentType.DELIVERY)
+    delivery_day = option.model_copy(
+        update={"pickup_at": datetime.now(UTC) + timedelta(days=days, hours=1)}
+    )
+    drop = drop.model_copy(
+        deep=True,
+        update={
+            "fulfillment_options": tuple(
+                delivery_day if o.type is FulfillmentType.DELIVERY else o
+                for o in drop.fulfillment_options
+            )
+        },
+    )
+    delivery_service.storage.upsert_drop(drop)
+
+
+@pytest.mark.anyio
+async def test_delivery_notice_days_gives_a_clear_rejection(
+    delivery_service: TailgateService,
+) -> None:
+    """A delivery drop <2 calendar days out is refused server-side even when
+    a stale page or a crafted request posts it."""
+    delivery_notice_drop(delivery_service, days=0)
+    with pytest.raises(OrderError) as excinfo:
+        await delivery_service.create_order(
+            drop_id="d1",
+            fulfillment_type="delivery",
+            pickup_point_slug=None,
+            lines_spec=delivery_lines(),
+            customer_name="Jane",
+            customer_contact="jane@example.com",
+            rail_slug="cash",
+            address="22 Haywood Rd, Asheville",
+        )
+    assert excinfo.value.reason == "delivery_notice"
+
+
+@pytest.mark.anyio
+async def test_two_days_notice_is_a_passing_floor(
+    delivery_service: TailgateService,
+) -> None:
+    delivery_notice_drop(delivery_service, days=1)
+    with pytest.raises(OrderError) as excinfo:
+        await delivery_service.create_order(
+            drop_id="d1",
+            fulfillment_type="delivery",
+            pickup_point_slug=None,
+            lines_spec=delivery_lines(),
+            customer_name="Jane",
+            customer_contact="jane@example.com",
+            rail_slug="cash",
+            address="22 Haywood Rd, Asheville",
+        )
+    assert excinfo.value.reason == "delivery_notice"
+
+
+@pytest.mark.anyio
+async def test_two_calendar_days_out_is_the_passing_floor(
+    delivery_service: TailgateService,
+) -> None:
+    """Exactly two calendar days out is the first admitted delivery date."""
+    delivery_notice_drop(delivery_service, days=2)
+    result = await delivery_service.create_order(
+        drop_id="d1",
+        fulfillment_type="delivery",
+        pickup_point_slug=None,
+        lines_spec=delivery_lines(),
+        customer_name="Jane",
+        customer_contact="jane@example.com",
+        rail_slug="cash",
+        address="22 Haywood Rd, Asheville",
+    )
+    assert result.order.fee_cents == 1000
+
+
 @pytest.mark.anyio
 async def test_availability_carries_the_min_order(delivery_service: TailgateService) -> None:
     """The delivery minimum is part of the advertised option: the cart can't
