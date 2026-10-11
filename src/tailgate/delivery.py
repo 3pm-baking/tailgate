@@ -81,11 +81,9 @@ class GoogleRoutesProvider:
                 "User-Agent": "tailgate/1.0 (+https://github.com/3pm-baking)",
             },
         )
-        self._field_mask = (
-            "distanceMatrix.elements.duration,"
-            "distanceMatrix.elements.status,"
-            "distanceMatrix.elements.condition"
-        )
+        # element-level paths: computeRouteMatrix answers a flat array of
+        # elements, each carrying duration/status/condition
+        self._field_mask = "duration,status,condition"
 
     async def one_way_minutes(self, origin: str, destination: str) -> int:
         # waypoints take plain address strings (the Waypoint.address field —
