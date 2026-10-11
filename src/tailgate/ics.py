@@ -17,6 +17,7 @@ from .models import FulfillmentOption, Order
 DEFAULT_EVENT_HOURS = 2
 
 PRODID = "-//tailgate//order pickup//EN"
+DELIVERY_PRODID = "-//tailgate//delivery run//EN"
 
 
 def _ics_escape(text: str) -> str:
@@ -154,6 +155,43 @@ def order_event_ics(
     fields.append("END:VEVENT")
     fields.append("END:VCALENDAR")
 
+    out: list[str] = []
+    for field in fields:
+        out.extend(_ics_fold(field))
+    return "\r\n".join(out) + "\r\n"
+
+
+def delivery_run_ics(
+    *,
+    merchant_name: str,
+    delivery_date: str,
+    address: str,
+    order_id: str,
+    domain: str = "tailgate.local",
+) -> str:
+    """Build a VCALENDAR for a delivery run, straight from the run's data.
+
+    Tokenless by design: the Discord delivery embed links here and the params
+    carry only data already published in the embed (date, address, order
+    ref). All-day event so the run shows on whichever day calendar looks at
+    it without inventing a delivery time window.
+    """
+    fields = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        f"PRODID:{DELIVERY_PRODID}",
+        "CALSCALE:GREGORIAN",
+        "METHOD:PUBLISH",
+        "BEGIN:VEVENT",
+        f"UID:{order_id}-{delivery_date}@{domain}",
+        f"DTSTAMP:{_ics_dt(datetime.now(UTC))}",
+        f"DTSTART;VALUE=DATE:{delivery_date.replace('-', '')}",
+        f"SUMMARY:{_ics_escape(merchant_name)}, delivery run ({order_id})",
+        f"LOCATION:{_ics_escape(address)}",
+        "STATUS:CONFIRMED",
+        "END:VEVENT",
+        "END:VCALENDAR",
+    ]
     out: list[str] = []
     for field in fields:
         out.extend(_ics_fold(field))

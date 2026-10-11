@@ -41,6 +41,7 @@ def event_payload(
     tax_percent: float | None = None,
     delivery_address: str | None = None,
     delivery_date: str | None = None,
+    ics_url: str | None = None,
     manage_url: str | None = None,
 ) -> dict[str, Any]:
     """Transport-agnostic event payload. ``pickup`` (optional) carries
@@ -70,6 +71,7 @@ def event_payload(
         "pickup_when": (pickup or {}).get("when"),
         "delivery_address": delivery_address or order.delivery_address,
         "delivery_date": delivery_date or order.delivery_date,
+        "ics_url": ics_url,
         "manage_url": manage_url,
         "at": (at or datetime.now(UTC)).isoformat(),
     }
@@ -174,6 +176,10 @@ class DiscordRoute(Route):
                     payload["order_id"],
                 )
                 calendar_link = f"[Add {payload['delivery_date']} to calendar]({run_url})"
+            # the calendar link picks Google for one-click, and every other
+            # calendar app gets the same event via the stateless .ics file
+            if payload.get("ics_url") and calendar_link:
+                calendar_link += f" · [.ics for any app]({payload['ics_url']})"
         embed = {
             "title": EVENT_TITLES.get(payload["event"], payload["event"]),
             "color": 0x1E7D3C if payload["event"] == "order.paid" else 0x8A8A8A,
@@ -296,6 +302,7 @@ class NotificationHub:
         pickup: dict[str, str] | None = None,
         delivery_address: str | None = None,
         delivery_date: str | None = None,
+        ics_url: str | None = None,
         manage_url: str | None = None,
     ) -> None:
         """Fire-and-forget: never raises, never blocks the caller.
@@ -312,6 +319,7 @@ class NotificationHub:
             tax_percent=self.tax_percent,
             delivery_address=delivery_address,
             delivery_date=delivery_date,
+            ics_url=ics_url,
             manage_url=manage_url,
         )
         for route in self.routes:

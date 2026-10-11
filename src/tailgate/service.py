@@ -492,6 +492,7 @@ class TailgateService:
             pickup=self._pickup_details(drop, option),
             delivery_address=order.delivery_address,
             delivery_date=order.delivery_date,
+            ics_url=self._delivery_ics_url(order),
             manage_url=self._manage_url(),
         )
         return CreateResult(order=order, payment=payment, status_token=token)
@@ -587,6 +588,26 @@ class TailgateService:
                 parts.append(f"Pickup: {point.label}{when}")
         return " ".join(parts)
 
+    def _delivery_ics_url(self, order: Order) -> str | None:
+        """Tokenless .ics download for the delivery run (any calendar app).
+
+        The URL carries only data already published in the embed — date,
+        address, order ref — so it cannot leak anything the embed doesn't.
+        """
+        base = self.config.server.base_url
+        if not base or not order.delivery_date:
+            return None
+        from urllib.parse import urlencode
+
+        query = urlencode(
+            {
+                "date": order.delivery_date,
+                "address": order.delivery_address or "",
+                "order": order.id,
+            }
+        )
+        return f"{base}/api/v1/ics?{query}"
+
     def _manage_url(self) -> str | None:
         """Tokenless find-my-order URL for staff links — no status token is
         ever published in a Discord embed."""
@@ -672,6 +693,7 @@ class TailgateService:
                     pickup=self._pickup_details(drop, option, order) if option else {},
                     delivery_address=result.delivery_address,
                     delivery_date=result.delivery_date,
+                    ics_url=self._delivery_ics_url(result),
                     manage_url=self._manage_url(),
                 )
             return result

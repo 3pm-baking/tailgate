@@ -9,11 +9,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import time
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -21,7 +23,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
 
-from ..ics import order_event_ics
+from ..ics import delivery_run_ics, order_event_ics
 from ..rails import RailError
 from ..rails.cash import CashRail
 from ..rails.square import SquareRail
@@ -384,6 +386,39 @@ def create_app(config_path=None, config=None) -> FastAPI:
             content=ics,
             media_type="text/calendar; charset=utf-8",
             headers={"Content-Disposition": f'attachment; filename="pickup-{order.id}.ics"'},
+        )
+
+    @app.get("/api/v1/ics")
+    def delivery_run_ics_endpoint(
+        request: Request,
+        date: str,
+        address: str,
+        order: str = "run",
+    ) -> Response:
+        """Stateless .ics for a delivery run — calendar-agnostic download.
+
+        Carries only data already published in the Discord run embed (date,
+        address, order ref), which is what makes working without a token OK:
+        there is nothing here the embed doesn't already show. Guards apply
+        like every other route."""
+        guard(request)
+        if not re.match(r"^\d{4}-\d{2}-\d{2}$", date or ""):
+            raise HTTPException(status_code=422, detail="date must be YYYY-MM-DD")
+        if len(address) > 300 or len(order) > 80:
+            raise HTTPException(status_code=422, detail="invalid parameters")
+        ics = delivery_run_ics(
+            merchant_name=cfg.merchant.name or "3pm pre-order",
+            delivery_date=date,
+            address=address,
+            order_id=order,
+            domain=cfg.merchant.domain
+            or (urlparse(cfg.server.site_origin).hostname if cfg.server.site_origin else None)
+            or "tailgate.local",
+        )
+        return Response(
+            content=ics,
+            media_type="text/calendar; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="delivery-{order}-{date}.ics"'},
         )
 
     @app.post("/api/v1/orders/lookup")
