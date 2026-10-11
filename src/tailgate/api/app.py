@@ -128,6 +128,10 @@ def create_app(config_path=None, config=None) -> FastAPI:
     app = FastAPI(
         title="tailgate", version="0.1.0", docs_url=None, redoc_url=None, openapi_url=None
     )
+    # uvicorn configures its own loggers only; without a root handler our
+    # INFO output (quote latency lines, security events) never reaches docker
+    # logs, which is exactly where the ops story needs it
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s:%(name)s:%(message)s")
     app.state.tailgate_service = service_instance  # test/introspection hook
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
