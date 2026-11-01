@@ -16,8 +16,27 @@ services:
       options:
         max-size: "20m"
         max-file: "10"
-    ports:
-      - "127.0.0.1:8010:8000" # tunnel terminates TLS; bind loopback only
+    # Host networking so real client IPs reach the app: the Tailscale-only
+    # admin gate checks request.client.host for the 100.* CGNAT range, which
+    # the docker-NAT bridge hid behind a 172.* gateway. Consequences:
+    # - the Cloudflare tunnel connects from 127.0.0.1 -> admin 403s (good;
+    #   the console is tailnet-only), customer API unaffected
+    # - tailnet devices reach everything directly on <tailscale-ip>:8010
+    #   (this is what the invoicing calendar deep-links into)
+    # - the order API is also open on the home LAN; it is already public
+    #   behind the tunnel, and admin stays 403 off-tailnet
+    network_mode: host
+    command:
+      - uv
+      - run
+      - --no-sync
+      - python
+      - -m
+      - tailgate.main
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8010"
     volumes:
       - ./tailgate.yaml:/app/tailgate.yaml:ro
       - ${TAILGATE_DATA_DIR:-./data}:/app/data # SQLite DB lives here
@@ -34,7 +53,7 @@ services:
       # quote routing (Routes API): the key lives in .env, never committed
       ROUTES_API_KEY: ${ROUTES_API_KEY}
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8010/health')"]
       interval: 30s
       timeout: 5s
       retries: 3
