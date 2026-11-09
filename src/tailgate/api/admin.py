@@ -8,9 +8,11 @@ Secure, SameSite=lax. CSRF: same-site cookie + POST-only mutations.
 from __future__ import annotations
 
 import logging
+import os
 import secrets
+from urllib.parse import quote
 
-from fastapi import APIRouter, Form, HTTPException, Request
+from fastapi import APIRouter, Form, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from ..config import TailgateConfig
@@ -20,6 +22,19 @@ from ..storage import Storage
 from .app import RateLimiter
 
 SESSION_COOKIE = "tg_session"
+
+
+class _AdminGate(Exception):
+    """Raise inside require_admin; carries the browser-facing response.
+
+    Admin page navigation must never answer raw JSON: a signed-out GET
+    redirects to the login form (with the intended target preserved), an
+    off-tailnet request gets a readable HTML page. Handler is registered
+    in register_admin_routes.
+    """
+
+    def __init__(self, response: Response) -> None:
+        self.response = response
 
 
 def _make_signer(config: TailgateConfig):
@@ -44,33 +59,60 @@ def register_admin_routes(
     login_limiter = RateLimiter(limit=5, window_seconds=900)  # 5 attempts / 15 min
     logger = logging.getLogger("tailgate")
 
+    @app.exception_handler(_AdminGate)
+    async def _admin_gate_handler(request: Request, exc: _AdminGate) -> Response:
+        return exc.response
+
     def client_ip(request: Request) -> str:
         cf_ip = request.headers.get("cf-connecting-ip", "").strip()
         if cf_ip:
             return cf_ip
         return request.client.host if request.client else "unknown"
 
+    def sign_in_url(request: Request) -> str:
+        """Login URL that returns the operator to the intended page."""
+        target = request.url.path
+        if request.url.query:
+            target += f"?{request.url.query}"
+        return f"/admin/login?next={quote(target, safe='')}"
+
     def require_admin(request: Request) -> None:
         if config.server.admin.tailscale_only:
             host = request.client.host if request.client else ""
             if not host.startswith("100."):  # Tailscale CGNAT range
-                raise HTTPException(status_code=403, detail="Admin is Tailscale-only")
+                raise _AdminGate(
+                    templates.TemplateResponse(
+                        request,
+                        "admin/gate.html",
+                        {
+                            "admin_hint": os.environ.get(
+                                "TAILGATE_ADMIN_HINT",
+                                "http://100.x.x.x:8010/admin",
+                            ),
+                        },
+                        status_code=403,
+                    )
+                )
         cookie = request.cookies.get(SESSION_COOKIE)
-        if not cookie:
-            raise HTTPException(status_code=401, detail="Not signed in")
-        try:
-            data = signer.loads(cookie)
-            if not data.get("admin"):
-                raise ValueError
-        except Exception:
-            raise HTTPException(status_code=401, detail="Not signed in") from None
+        signed_in = False
+        if cookie:
+            try:
+                data = signer.loads(cookie)
+                signed_in = bool(data.get("admin"))
+            except Exception:
+                signed_in = False
+        if not signed_in:
+            raise _AdminGate(RedirectResponse(sign_in_url(request), status_code=303))
 
     @router.get("/login", response_class=HTMLResponse)
-    async def login_page(request: Request):
-        return templates.TemplateResponse(request, "admin/login.html", {})
+    async def login_page(request: Request, next: str = ""):
+        # Only in-console targets are honored; anything else falls back.
+        if not (next.startswith("/admin") and not next.startswith("//")):
+            next = "/admin/orders"
+        return templates.TemplateResponse(request, "admin/login.html", {"next": next})
 
     @router.post("/login")
-    async def login(request: Request, password: str = Form(...)):
+    async def login(request: Request, password: str = Form(...), next: str = Form("")):
         if not login_limiter.allow(client_ip(request)):
             logger.warning("admin_login_rate_limited from %s", client_ip(request))
             raise HTTPException(status_code=429, detail="Too many attempts — wait 15 minutes")
@@ -78,9 +120,15 @@ def register_admin_routes(
         if not expected or not secrets.compare_digest(password, expected):
             logger.warning("admin_login_failed from %s", client_ip(request))
             return templates.TemplateResponse(
-                request, "admin/login.html", {"error": "Wrong password"}, status_code=401
+                request,
+                "admin/login.html",
+                {"error": "Wrong password", "next": next},
+                status_code=401,
             )
-        response = RedirectResponse("/admin/orders", status_code=303)
+        # In-console targets only; anything else falls back to the orders list.
+        if not (next.startswith("/admin") and not next.startswith("//")):
+            next = "/admin/orders"
+        response = RedirectResponse(next, status_code=303)
         response.set_cookie(
             SESSION_COOKIE,
             signer.dumps({"admin": True}),

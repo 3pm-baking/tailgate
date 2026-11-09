@@ -210,6 +210,35 @@ class TestAdminSurfaceHardening:
         assert response.status_code == 404
 
 
+class TestAdminGateRendersHtml:
+    """Browser navigation never meets raw JSON on the admin surface.
+
+    Off-tailnet: readable HTML page (403). On-tailnet signed out: 303 to
+    the login form, never the old 401 JSON body.
+    """
+
+    def test_off_tailnet_gets_html_gate(self, config, square_rail, monkeypatch) -> None:
+        from tailgate.config import load_config
+
+        raw = config.model_dump(mode="json")
+        raw["server"]["admin"]["tailscale_only"] = True
+        config = load_config(data=raw)
+        import tailgate.api.app as app_module
+
+        def fake_build_rails(cfg):
+            from tailgate.rails.cash import CashRail
+
+            return {"square": square_rail, "cash": CashRail()}
+
+        monkeypatch.setattr(app_module, "build_rails", fake_build_rails)
+        app = create_app(config=config)
+        client = TestClient(app, base_url="https://testserver")
+        response = client.get("/admin/orders", follow_redirects=False)
+        assert response.status_code == 403
+        assert response.headers["content-type"].startswith("text/html")
+        assert "Tailscale" in response.text
+
+
 class TestSecurityEventLogging:
     """Abuse signals must reach container logs (assessment logging slice).
 
@@ -277,8 +306,8 @@ class TestAdminDeleteDrop:
 
     def test_requires_auth(self, client: TestClient, storage) -> None:
         storage.upsert_drop(make_drop("stray"))
-        response = client.post("/admin/drops/stray/delete")
-        assert response.status_code in (302, 401, 403)
+        response = client.post("/admin/drops/stray/delete", follow_redirects=False)
+        assert response.status_code in (302, 303, 401, 403)
         assert storage.get_drop("stray") is not None, "an unauthenticated call must not delete"
 
     def test_deletes_an_unordered_drop(self, admin: TestClient, storage) -> None:

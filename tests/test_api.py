@@ -326,8 +326,40 @@ class TestCancellation:
 
 class TestAdminConsole:
     def test_orders_requires_auth(self, client: TestClient) -> None:
-        response = client.get("/admin/orders")
-        assert response.status_code == 401
+        """Signed-out page navigation redirects to the login form (HTML,
+        with the intended target preserved), never raw JSON."""
+        response = client.get("/admin/orders", follow_redirects=False)
+        assert response.status_code == 303
+        assert response.headers["location"] == "/admin/login?next=%2Fadmin%2Forders"
+
+    def test_deep_link_preserves_drop_id(self, client: TestClient) -> None:
+        response = client.get(
+            "/admin/orders?drop_id=2026-11-14-black-mountain",
+            follow_redirects=False,
+        )
+        assert response.status_code == 303
+        assert response.headers["location"] == (
+            "/admin/login?next=%2Fadmin%2Forders%3Fdrop_id%3D2026-11-14-black-mountain"
+        )
+
+    def test_login_honors_next(self, client: TestClient, storage) -> None:
+        """The hidden next field carries the decoded path; land on it."""
+        target = "/admin/orders?drop_id=2026-11-14-black-mountain"
+        response = client.post(
+            "/admin/login",
+            data={"password": "test-password", "next": target},
+            follow_redirects=False,
+        )
+        assert response.status_code == 303
+        assert response.headers["location"] == target
+
+    def test_login_rejects_outside_next(self, client: TestClient) -> None:
+        response = client.post(
+            "/admin/login",
+            data={"password": "test-password", "next": "https://evil.example.com"},
+            follow_redirects=False,
+        )
+        assert response.headers["location"] == "/admin/orders"
 
     def test_login_wrong_password(self, client: TestClient) -> None:
         response = client.post("/admin/login", data={"password": "wrong"})
@@ -372,9 +404,13 @@ class TestAdminConsole:
         assert storage.get_drop("d-new") is not None
 
     def test_upsert_drop_requires_auth(self, client: TestClient) -> None:
+        """Mutation POSTs redirect to login the same as page GETs (HTML flow)."""
         drop = make_drop("d-x", pickup_cutoff=NOW + timedelta(days=3))
-        response = client.post("/admin/drops", json=drop.model_dump(mode="json"))
-        assert response.status_code == 401
+        response = client.post(
+            "/admin/drops", json=drop.model_dump(mode="json"), follow_redirects=False
+        )
+        assert response.status_code == 303
+        assert response.headers["location"].startswith("/admin/login?next=")
 
 
 class TestHostedForm:
