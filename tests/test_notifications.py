@@ -118,6 +118,36 @@ class TestDiscordRoute:
         fields = self._fields(calls)
         assert fields["Contact"] == "—"
 
+    async def test_console_link_preferred_over_find_my_order(self) -> None:
+        payload = event_payload(
+            "order.paid",
+            make_order(status="paid"),
+            at=NOW,
+            manage_url="https://site.example.com/orders/",
+            admin_orders_url="http://tailnet:8010/admin/orders",
+        )
+        calls = await self._send(payload)
+        embed = json.loads(calls[0].content)["embeds"][0]
+        fields = self._fields(calls)
+        assert (
+            fields["Manage"] == "[Orders in console](http://tailnet:8010/admin/orders?drop_id=d1)"
+        )
+        # card click target points at the console too, when configured
+        assert embed["url"] == "http://tailnet:8010/admin/orders"
+
+    async def test_find_my_order_fallback_without_console_config(self) -> None:
+        payload = event_payload(
+            "order.paid",
+            make_order(status="paid"),
+            at=NOW,
+            manage_url="https://site.example.com/orders/",
+        )
+        calls = await self._send(payload)
+        embed = json.loads(calls[0].content)["embeds"][0]
+        fields = self._fields(calls)
+        assert fields["Manage"] == "[Manage pre-order](https://site.example.com/orders/)"
+        assert embed["url"] == "https://site.example.com/orders/"
+
     @staticmethod
     def _fields(calls: list[httpx.Request]) -> dict[str, str]:
         embed = json.loads(calls[0].content)["embeds"][0]

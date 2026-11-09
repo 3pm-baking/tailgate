@@ -192,6 +192,10 @@ class NotificationsConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     routes: tuple[RouteConfig, ...] = ()
+    # Optional link to the operator console's order list, included in
+    # Discord embeds so operators land next to the order. Instance-side
+    # (may be tailnet-restricted) — left empty, the embed omits it.
+    admin_orders_url: str | None = None
 
 
 class RouteConfig(BaseModel):

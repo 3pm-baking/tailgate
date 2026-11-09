@@ -43,12 +43,16 @@ def event_payload(
     delivery_date: str | None = None,
     ics_url: str | None = None,
     manage_url: str | None = None,
+    admin_orders_url: str | None = None,
 ) -> dict[str, Any]:
     """Transport-agnostic event payload. ``pickup`` (optional) carries
     human-readable fulfillment references: {"label", "when"};
     ``delivery_address`` rides as-is so the destination is known.
-    ``manage_url`` is the tokenless find-my-order link — status tokens are
-    per-customer secrets and are never published in a Discord embed.
+    ``manage_url`` is the tokenless find-my-order link; ``admin_orders_url``
+    (optional) is the operator console order list — notification embeds go
+    to staff, so they prefer the console link when it is configured.
+    Status tokens are per-customer secrets and are never published in a
+    Discord embed.
 
     ``total_cents`` is the pre-tax subtotal: when ``tax_percent`` is set the
     rail adds tax on top at Square checkout, so the charged total is
@@ -74,6 +78,7 @@ def event_payload(
         "delivery_date": delivery_date or order.delivery_date,
         "ics_url": ics_url,
         "manage_url": manage_url,
+        "admin_orders_url": admin_orders_url,
         "at": (at or datetime.now(UTC)).isoformat(),
     }
 
@@ -194,6 +199,12 @@ class DiscordRoute(Route):
             # calendar app gets the same event via the stateless .ics file
             if payload.get("ics_url") and calendar_link:
                 calendar_link += f" · [.ics for any app]({payload['ics_url']})"
+        console_url = payload.get("admin_orders_url")
+        staff_value = None
+        if console_url:
+            staff_value = f"[Orders in console]({console_url}?drop_id={payload['drop_id']})"
+        elif payload.get("manage_url"):
+            staff_value = f"[Manage pre-order]({payload['manage_url']})"
         embed = {
             "title": EVENT_TITLES.get(payload["event"], payload["event"]),
             "color": 0x1E7D3C if payload["event"] == "order.paid" else 0x8A8A8A,
@@ -236,22 +247,25 @@ class DiscordRoute(Route):
                         if field["value"]
                     ]
                 ),
-                # tokenless find-my-order page: links carry no status token
+                # staff link block: notifications go to the operator, so
+                # the console order list (filtered to this drop, newest
+                # first) is preferred over the customer find-my-order page.
+                # Both are tokenless: no status token ever rides in an embed.
                 *(
                     [
                         {
                             "name": "Manage",
-                            "value": f"[Manage pre-order]({payload['manage_url']})",
+                            "value": staff_value,
                             "inline": True,
                         }
                     ]
-                    if payload.get("manage_url")
+                    if staff_value
                     else []
                 ),
             ],
             "timestamp": payload["at"],
             "footer": {"text": "tailgate"},
-            "url": payload.get("manage_url"),
+            "url": console_url or payload.get("manage_url"),
         }
         try:
             response = await self._client_or_default().post(
@@ -329,6 +343,7 @@ class NotificationHub:
         delivery_date: str | None = None,
         ics_url: str | None = None,
         manage_url: str | None = None,
+        admin_orders_url: str | None = None,
     ) -> None:
         """Fire-and-forget: never raises, never blocks the caller.
 
@@ -346,6 +361,7 @@ class NotificationHub:
             delivery_date=delivery_date,
             ics_url=ics_url,
             manage_url=manage_url,
+            admin_orders_url=admin_orders_url,
         )
         for route in self.routes:
             if not route.handles(event):

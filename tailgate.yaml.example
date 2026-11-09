@@ -66,6 +66,9 @@ notifier:
 notifications:
   # broadcast fanout on order lifecycle events (created/paid/canceled/fulfilled)
   routes: []
+  # optional: link staff embeds to the operator console order list instead
+  # of the customer find-my-order page (may be tailnet/LAN-restricted)
+  # admin_orders_url: http://127.0.0.1:8010/admin/orders
   # - type: discord                            # rich embed card via webhook
   #   enabled: true
   #   url: ""                                 # from env DISCORD_WEBHOOK_URL, or here

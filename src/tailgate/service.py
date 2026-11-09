@@ -494,6 +494,7 @@ class TailgateService:
             delivery_date=order.delivery_date,
             ics_url=self._delivery_ics_url(order),
             manage_url=self._manage_url(),
+            admin_orders_url=self._admin_orders_url(),
         )
         return CreateResult(order=order, payment=payment, status_token=token)
 
@@ -608,6 +609,12 @@ class TailgateService:
         )
         return f"{base}/api/v1/ics?{query}"
 
+    def _admin_orders_url(self) -> str | None:
+        """Operator console order list (config-driven, may be tailnet
+        restricted) so staff embeds link straight to the order context
+        instead of the customer-facing find-my-order page."""
+        return self.config.notifications.admin_orders_url or None
+
     def _manage_url(self) -> str | None:
         """Tokenless find-my-order URL for staff links — no status token is
         ever published in a Discord embed."""
@@ -695,6 +702,7 @@ class TailgateService:
                     delivery_date=result.delivery_date,
                     ics_url=self._delivery_ics_url(result),
                     manage_url=self._manage_url(),
+                    admin_orders_url=self._admin_orders_url(),
                 )
             return result
         return order
