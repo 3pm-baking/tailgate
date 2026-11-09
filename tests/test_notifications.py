@@ -31,6 +31,7 @@ class TestEventPayload:
         assert payload["total_cents"] == 1200
         assert payload["lines"] == [{"item": "cheesecake", "unit": "slice", "qty": 2}]
         assert payload["customer_name"] == "Jane"
+        assert payload["customer_contact"] == "jane@example.com"
         assert payload["pickup_point"] == "west-asheville"
         assert payload["pickup_label"] is None
         assert payload["pickup_when"] is None
@@ -82,6 +83,45 @@ class TestDiscordRoute:
             f["name"] == "Subtotal" and f["value"] == "$12.00 +2% tax at checkout"
             for f in embed["fields"]
         )
+
+    async def _send(self, payload) -> list[httpx.Request]:
+        calls: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(request)
+            return httpx.Response(204)
+
+        route = DiscordRoute(
+            RouteConfig(type="discord", enabled=True, url="https://discord.com/api/webhooks/x"),
+            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+        await route.send(payload)
+        return calls
+
+    async def test_contact_field_shows_email(self) -> None:
+        payload = event_payload("order.paid", make_order(status="paid"), at=NOW)
+        calls = await self._send(payload)
+        fields = self._fields(calls)
+        assert fields["Contact"] == "jane@example.com"
+
+    async def test_contact_field_asterisks_phone_only(self) -> None:
+        order = make_order(status="paid").model_copy(update={"customer_contact": "2397916538"})
+        payload = event_payload("order.paid", order, at=NOW)
+        calls = await self._send(payload)
+        fields = self._fields(calls)
+        assert fields["Contact"] == "2397916538 · *phone only, no email on file*"
+
+    async def test_contact_field_blank_when_missing(self) -> None:
+        order = make_order(status="paid").model_copy(update={"customer_contact": ""})
+        payload = event_payload("order.paid", order, at=NOW)
+        calls = await self._send(payload)
+        fields = self._fields(calls)
+        assert fields["Contact"] == "—"
+
+    @staticmethod
+    def _fields(calls: list[httpx.Request]) -> dict[str, str]:
+        embed = json.loads(calls[0].content)["embeds"][0]
+        return {f["name"]: f["value"] for f in embed["fields"]}
 
     async def test_missing_url_fails_soft(self) -> None:
         route = DiscordRoute(RouteConfig(type="discord", enabled=True, url=None))

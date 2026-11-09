@@ -66,6 +66,7 @@ def event_payload(
             for line in order.lines
         ],
         "customer_name": order.customer_name,
+        "customer_contact": order.customer_contact,
         "pickup_point": order.pickup_point_slug,
         "pickup_label": (pickup or {}).get("label"),
         "pickup_when": (pickup or {}).get("when"),
@@ -108,6 +109,19 @@ def pickup_value(payload: dict[str, Any]) -> str:
     if not label:
         return "—"
     return f"{label} · {when}" if when else label
+
+
+def _contact_value(contact: object) -> str:
+    """Render the customer contact for a Discord embed field.
+
+    Phone-only contacts carry an asterisk so the operator can see at a
+    glance that change requests cannot be done by email: no emailed manage
+    links exist, so it is call/SMS plus console (or refund) actions.
+    """
+    raw = _discord_safe(str(contact or "")).strip()
+    if not raw:
+        return "—"
+    return f"{raw} · *phone only, no email on file*" if "@" not in raw else raw
 
 
 def _discord_safe(text: str) -> str:
@@ -192,6 +206,17 @@ class DiscordRoute(Route):
                 },
                 {"name": "Items", "value": lines or "—"},
                 {"name": "Customer", "value": payload["customer_name"] or "—", "inline": True},
+                # Contact rides in the embed so the operator can reach the
+                # customer without a console round-trip. A phone-only contact
+                # gets an asterisk: it cannot receive the emailed manage
+                # links, so changes go through cancel/refund + call/SMS.
+                # status tokens stay out; raw contact is same channel as the
+                # customer-facing fulfillment label, private ops webhook only
+                {
+                    "name": "Contact",
+                    "value": _contact_value(payload["customer_contact"]),
+                    "inline": True,
+                },
                 {"name": "Pickup", "value": pickup_value(payload), "inline": True},
                 # delivery run block: destination opens Google Maps, the
                 # date opens a pre-filled calendar event; markdown links
