@@ -1,11 +1,14 @@
 {% extends "base.html" %}
 {% block title %}Console unreachable{% endblock %}
 {% block content %}
-<h1>Owner console not reachable here</h1>
-<p>The tailgate owner console is only reachable over your Tailnet.
-This public address routes through the tunnel, so the console will
-not open here by design.</p>
-<p>From any device signed in to Tailscale, open:</p>
-<p><code>{{ admin_hint }}</code></p>
-<p class="muted">Sign in once; the session stays valid for 12 hours.</p>
+<h1>Owner console not on this address</h1>
+<p>This public address routes through the Cloudflare tunnel, so every
+request arrives at the server from the tunnel itself. The owner console
+never opens here -- not from this device, and not over Tailscale either,
+by design.</p>
+<p>Open the console directly over Tailscale (continue over the tailnet
+interface, which bypasses the tunnel):</p>
+<p><a href="{{ admin_hint }}">{{ admin_hint }}</a></p>
+<p class="muted">Sign in once at that address; the session stays valid
+for 12 hours.</p>
 {% endblock %}

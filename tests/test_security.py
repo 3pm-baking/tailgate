@@ -237,6 +237,7 @@ class TestAdminGateRendersHtml:
         assert response.status_code == 403
         assert response.headers["content-type"].startswith("text/html")
         assert "Tailscale" in response.text
+        assert "<a href=" in response.text  # the tailnet address is clickable
 
 
 class TestSecurityEventLogging:
