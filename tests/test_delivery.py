@@ -615,16 +615,22 @@ async def test_config_disabled_builds_no_quoter(tmp_path) -> None:
 
 def delivery_notice_drop(delivery_service: TailgateService, days: int) -> None:
     """Set the delivery run to `days` calendar days from now (0 = today,
-    2 = the first date the notice floor admits)."""
+    2 = the first date the notice floor admits).
+
+    The pickup lands at noon UTC on the intended calendar day so the
+    calendar-day math holds at any hour: an offset like +1d+1h crosses
+    midnight when run late in the UTC day and silently becomes days+2.
+    """
     from datetime import UTC, datetime, timedelta
 
     from tailgate.models import FulfillmentType
 
     drop = delivery_service.storage.get_drop("d1")
     option = next(o for o in drop.fulfillment_options if o.type is FulfillmentType.DELIVERY)
-    delivery_day = option.model_copy(
-        update={"pickup_at": datetime.now(UTC) + timedelta(days=days, hours=1)}
+    tomorrow_noon = (datetime.now(UTC) + timedelta(days=days)).replace(
+        hour=12, minute=0, second=0, microsecond=0
     )
+    delivery_day = option.model_copy(update={"pickup_at": tomorrow_noon})
     drop = drop.model_copy(
         deep=True,
         update={

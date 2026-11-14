@@ -355,7 +355,11 @@ class TailgateService:
                     ) from None
                 delivery_day_for_order = delivery_day
             elif option.pickup_at is not None:
-                delivery_day = option.pickup_at.date()
+                # Compare in the drop's local calendar: pickup_at is stored
+                # aware (UTC); a naive .date() takes the UTC date, which
+                # after ~5pm ET is a day ahead of the merchant's local date
+                # and credits evening orders with extra notice.
+                delivery_day = option.pickup_at.astimezone(ZoneInfo(drop.timezone)).date()
             else:
                 delivery_day = today_local
             if delivery_day < today_local + timedelta(days=2):
