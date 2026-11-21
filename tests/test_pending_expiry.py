@@ -16,7 +16,7 @@ async def _new_pending(service):
     return await service.create_order(
         drop_id="d1",
         fulfillment_type="pickup",
-        pickup_point_slug="west-asheville",
+        pickup_point_slug="downtown-market",
         lines_spec=lines_spec(),
         customer_name="J",
         customer_contact="j@x.com",

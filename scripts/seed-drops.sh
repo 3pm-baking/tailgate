@@ -18,8 +18,8 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO/tailgate"
 
 BASE_URL="${TAILGATE_SEED_BASE_URL:-http://127.0.0.1:8010}"
-SCHEDULE="${TAILGATE_SEED_SCHEDULE:-docs/examples/schedule-3pm.yaml}"
-CATALOG="${TAILGATE_SEED_CATALOG:-docs/examples/catalog-3pm.yaml}"
+SCHEDULE="${TAILGATE_SEED_SCHEDULE:-docs/examples/schedule.yaml}"
+CATALOG="${TAILGATE_SEED_CATALOG:-docs/examples/catalog.yaml}"
 WEEKS="${TAILGATE_SEED_WEEKS:-90}"   # days; the schedule file bounds the season
 UV="${TAILGATE_UV:-}"
 if [[ -z "$UV" ]]; then
@@ -66,7 +66,7 @@ if [[ -z "$PASSWORD" && "$DRY_RUN" -eq 0 ]]; then
   exit 1
 fi
 
-exec "$UV" run --quiet python scripts/seed_drops.py \
+"$UV" run --quiet python scripts/seed_drops.py \
   --schedule "$SCHEDULE" \
   --catalog "$CATALOG" \
   --base-url "$BASE_URL" \
@@ -75,3 +75,17 @@ exec "$UV" run --quiet python scripts/seed_drops.py \
   --cutoff-hours 48 \
   ${PASSWORD:+--password "$PASSWORD"} \
   "$@"
+status=$?
+
+# A silent cron failure means the store can go dark (see the 2026-10-05
+# incident): every drop eventually passes its cutoff and no new one appears.
+# Say so loudly, where the operator actually looks.
+if [[ "$status" -ne 0 && "$DRY_RUN" -eq 0 ]]; then
+  WEBHOOK=$(read_env DISCORD_WEBHOOK_URL)
+  if [[ -n "$WEBHOOK" ]]; then
+    curl -fsS -X POST -H "Content-Type: application/json" \
+      -d '{"content":"tailgate seed FAILED (exit '"$status"') - drops may go dark. Check tailgate/data/seed.log on the Pi."}' \
+      "$WEBHOOK" >/dev/null || true
+  fi
+fi
+exit "$status"

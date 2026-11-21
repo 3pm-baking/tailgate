@@ -48,7 +48,7 @@ def seeded(config, storage):
 ORDER_BODY = {
     "drop_id": "d1",
     "fulfillment_type": "pickup",
-    "pickup_point": "west-asheville",
+    "pickup_point": "downtown-market",
     "lines": [{"item": "cheesecake", "unit": "slice", "quantity": 1}],
     "name": "Jane Doe",
     "contact": "jane@example.com",
@@ -325,7 +325,7 @@ class TestAdminDeleteDrop:
                 id="o1",
                 drop_id="real",
                 fulfillment_type="pickup",
-                pickup_point_slug="west-asheville",
+                pickup_point_slug="downtown-market",
                 lines=(
                     OrderLine(
                         item_slug="cheesecake",
@@ -362,7 +362,7 @@ class TestAdminDeleteDrop:
                 id="o1",
                 drop_id="real",
                 fulfillment_type="pickup",
-                pickup_point_slug="west-asheville",
+                pickup_point_slug="downtown-market",
                 lines=(
                     OrderLine(
                         item_slug="cheesecake",

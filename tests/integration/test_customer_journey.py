@@ -19,8 +19,8 @@ def make_order_body(drop_id="2026-09-29", **overrides):
     body = {
         "drop_id": drop_id,
         "fulfillment_type": "pickup",
-        "pickup_point": "west-asheville",
-        "lines": [{"item": "german-cheesecake", "unit": "slice", "quantity": 2}],
+        "pickup_point": "downtown-market",
+        "lines": [{"item": "cheesecake", "unit": "slice", "quantity": 2}],
         "name": "Jane Doe",
         "contact": "jane@example.com",
         "newsletter": False,
@@ -43,7 +43,7 @@ class TestFullLifecycle:
         availability = browser.get(f"{live_server}/api/v1/availability").json()
         drop = availability["drops"][0]
         assert drop["drop_id"] == "2026-09-29"
-        cheesecake = next(i for i in drop["items"] if i["slug"] == "german-cheesecake")
+        cheesecake = next(i for i in drop["items"] if i["slug"] == "cheesecake")
         assert cheesecake["remaining"] == 6
         assert cheesecake["sold_out"] is False
 
@@ -55,9 +55,7 @@ class TestFullLifecycle:
 
         # 4. availability reflects the reservation immediately
         availability = browser.get(f"{live_server}/api/v1/availability").json()
-        cheesecake = next(
-            i for i in availability["drops"][0]["items"] if i["slug"] == "german-cheesecake"
-        )
+        cheesecake = next(i for i in availability["drops"][0]["items"] if i["slug"] == "cheesecake")
         assert cheesecake["remaining"] == 4
 
         # 5. Square completes the payment (signed webhook)
@@ -121,15 +119,13 @@ class TestCancellationStory:
         # second customer can now order
         second = browser.post(f"{live_server}/api/v1/orders", json=make_order_body())
         assert second.status_code == 201, second.text
-        assert storage.committed_units("2026-09-29")["german-cheesecake"] == 2
+        assert storage.committed_units("2026-09-29")["cheesecake"] == 2
 
 
 class TestSoldOutStory:
     def test_partial_sellout_shows_remaining(self, live_server, storage, browser):
         seed_drops(storage, journey_drop(cap=6))
-        body = make_order_body(
-            lines=[{"item": "german-cheesecake", "unit": "slice", "quantity": 5}]
-        )
+        body = make_order_body(lines=[{"item": "cheesecake", "unit": "slice", "quantity": 5}])
         response = browser.post(f"{live_server}/api/v1/orders", json=body)
         assert response.status_code == 201
         availability = browser.get(f"{live_server}/api/v1/availability").json()
@@ -140,9 +136,7 @@ class TestSoldOutStory:
         # order for 2 more is rejected with the remaining count
         rejected = browser.post(
             f"{live_server}/api/v1/orders",
-            json=make_order_body(
-                lines=[{"item": "german-cheesecake", "unit": "slice", "quantity": 2}]
-            ),
+            json=make_order_body(lines=[{"item": "cheesecake", "unit": "slice", "quantity": 2}]),
         )
         assert rejected.status_code == 400
         assert rejected.json()["remaining"] == 1
@@ -186,7 +180,7 @@ class TestMultiMarketWeek:
         assert response.status_code == 201
 
         # capacity is tracked per drop
-        assert storage.committed_units("2026-10-03") == {"german-cheesecake": 2}
+        assert storage.committed_units("2026-10-03") == {"cheesecake": 2}
         assert storage.committed_units("2026-09-29") == {}
 
 
@@ -200,10 +194,10 @@ class TestDeliveryStory:
                 pickup_point=None,
                 lines=[
                     {
-                        "item": "german-cheesecake",
+                        "item": "cheesecake",
                         "unit": "whole",
                         "quantity": 1,
-                        "zone": "asheville-city",
+                        "zone": "city-center",
                     }
                 ],
             ),
@@ -222,10 +216,10 @@ class TestDeliveryStory:
                 pickup_point=None,
                 lines=[
                     {
-                        "item": "german-cheesecake",
+                        "item": "cheesecake",
                         "unit": "slice",
                         "quantity": 3,
-                        "zone": "asheville-city",
+                        "zone": "city-center",
                     }
                 ],
             ),
@@ -248,10 +242,10 @@ class TestDeliveryStory:
                 pickup_point=None,
                 lines=[
                     {
-                        "item": "german-cheesecake",
+                        "item": "cheesecake",
                         "unit": "whole",
                         "quantity": 1,
-                        "zone": "asheville-city",
+                        "zone": "city-center",
                     }
                 ],
             ),

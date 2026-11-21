@@ -32,17 +32,17 @@ class TestEventPayload:
         assert payload["lines"] == [{"item": "cheesecake", "unit": "slice", "qty": 2}]
         assert payload["customer_name"] == "Jane"
         assert payload["customer_contact"] == "jane@example.com"
-        assert payload["pickup_point"] == "west-asheville"
+        assert payload["pickup_point"] == "downtown-market"
         assert payload["pickup_label"] is None
         assert payload["pickup_when"] is None
 
     def test_pickup_details_included(self) -> None:
         pickup = {
-            "label": "West Asheville Tailgate Market",
+            "label": "Downtown Farmers Market",
             "when": "Tue, Sep 29 · 3:30 PM–6:30 PM",
         }
         payload = event_payload("order.paid", make_order(status="paid"), at=NOW, pickup=pickup)
-        assert payload["pickup_label"] == "West Asheville Tailgate Market"
+        assert payload["pickup_label"] == "Downtown Farmers Market"
         assert payload["pickup_when"] == "Tue, Sep 29 · 3:30 PM–6:30 PM"
 
 
@@ -262,7 +262,7 @@ class TestDeliveryLinks:
             "order.created",
             make_order(status="pending"),
             at=NOW,
-            delivery_address="60 Asheland Ave, Asheville, NC 28801",
+            delivery_address="789 Oak Ave, Springfield, NC 28799",
             delivery_date="2026-10-16",
         )
         embed = await self._embed_for(payload)
@@ -307,7 +307,7 @@ class TestDeliveryLinks:
             "order.created",
             make_order(status="pending"),
             at=NOW,
-            delivery_address="60 Asheland Ave, Asheville, NC 28801",
+            delivery_address="789 Oak Ave, Springfield, NC 28799",
             delivery_date="2026-10-16",
             ics_url="https://order.example.com/api/v1/ics?date=2026-10-16",
         )

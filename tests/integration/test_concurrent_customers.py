@@ -13,8 +13,8 @@ def make_order_body(drop_id="2026-09-29", customer="Jane"):
     return {
         "drop_id": drop_id,
         "fulfillment_type": "pickup",
-        "pickup_point": "west-asheville",
-        "lines": [{"item": "german-cheesecake", "unit": "slice", "quantity": 1}],
+        "pickup_point": "downtown-market",
+        "lines": [{"item": "cheesecake", "unit": "slice", "quantity": 1}],
         "name": customer,
         "contact": f"{customer.lower()}@example.com",
         "newsletter": False,
@@ -50,7 +50,7 @@ class TestConcurrentCustomers:
         assert len(successes) == 3
         assert len(failures) == 3
         assert all(err == "item_cap" for _, err in failures)
-        assert storage.committed_units("2026-09-29") == {"german-cheesecake": 3}
+        assert storage.committed_units("2026-09-29") == {"cheesecake": 3}
 
     def test_mixed_items_race_respects_both_caps(self, live_server, storage):
         """Cheesecake and strudel caps are independent under concurrency."""
@@ -66,7 +66,7 @@ class TestConcurrentCustomers:
                     json={
                         "drop_id": "2026-09-29",
                         "fulfillment_type": "pickup",
-                        "pickup_point": "west-asheville",
+                        "pickup_point": "downtown-market",
                         "lines": [{"item": item, "unit": "slice", "quantity": 1}],
                         "name": f"C{i}",
                         "contact": f"c{i}@example.com",
@@ -78,9 +78,7 @@ class TestConcurrentCustomers:
 
         threads = [
             threading.Thread(target=customer, args=(i, item))
-            for i, item in enumerate(
-                ["german-cheesecake", "apple-strudel", "german-cheesecake", "apple-strudel"]
-            )
+            for i, item in enumerate(["cheesecake", "apple-strudel", "cheesecake", "apple-strudel"])
         ]
         for t in threads:
             t.start()
@@ -89,4 +87,4 @@ class TestConcurrentCustomers:
 
         assert all(code == 201 for code, _ in results)  # 2+2 fits both caps
         committed = storage.committed_units("2026-09-29")
-        assert committed == {"german-cheesecake": 2, "apple-strudel": 2}
+        assert committed == {"cheesecake": 2, "apple-strudel": 2}

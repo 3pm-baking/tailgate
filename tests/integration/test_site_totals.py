@@ -14,8 +14,8 @@ invariant holds whether or not a rate is configured; the tax *label* is
 asserted separately, from whatever the API publishes.
 
 The frontend runs in a node subprocess because the server is the thing under
-test here — the page is the client. Skips (never fails) when node or the site
-build is absent, so a checkout without submodules still gets a green suite.
+test here — the page is the client. Skips (never fails) when node or a
+consuming-site checkout (TAILGATE_SITE_ROOT) is absent.
 """
 
 from __future__ import annotations
@@ -33,15 +33,16 @@ import pytest
 
 from .conftest import journey_drop
 
-REPO_ROOT = Path(__file__).resolve().parents[3]  # zentrale/
-SITE_ROOT = REPO_ROOT / "site"
+# Optional: checkout of a consuming static site, for the cross-check that
+# built pages stay consistent with API totals. Set TAILGATE_SITE_ROOT to run.
+SITE_ROOT = Path(os.environ.get("TAILGATE_SITE_ROOT", ""))
 DRIVER = SITE_ROOT / "tests" / "_live_total.mjs"
 BUILT_CART = SITE_ROOT / "cart" / "index.html"
 
 # journey_drop's catalog: (slug, unit, unit price in cents)
 CATALOG = [
-    ("german-cheesecake", "slice", 600),
-    ("german-cheesecake", "whole", 4500),
+    ("cheesecake", "slice", 600),
+    ("cheesecake", "whole", 4500),
     ("apple-strudel", "slice", 500),
 ]
 
@@ -49,12 +50,14 @@ CATALOG = [
 def _skip_reason() -> str | None:
     if not shutil.which("node"):
         return "node is not installed"
+    if not SITE_ROOT:
+        return "TAILGATE_SITE_ROOT is not set (checkout of a consuming site)"
     if not (SITE_ROOT / "preorder.js").exists():
-        return "site/preorder.js is missing (check out the site submodule)"
+        return "preorder.js is missing (set TAILGATE_SITE_ROOT to a site checkout)"
     if not BUILT_CART.exists():
-        return "site/cart/index.html is missing (run `make build` in site/)"
+        return "cart/index.html is missing (build the site first)"
     if not DRIVER.exists():
-        return "site/tests/_live_total.mjs is missing"
+        return "tests/_live_total.mjs is missing"
     return None
 
 
@@ -83,7 +86,7 @@ def _place_order(browser, base_url: str, lines: list[dict]):
         json={
             "drop_id": "2026-09-29",
             "fulfillment_type": "pickup",
-            "pickup_point": "west-asheville",
+            "pickup_point": "downtown-market",
             "lines": lines,
             "name": "Jane Doe",
             # a distinct contact per order: the per-customer ceiling is
@@ -124,14 +127,14 @@ class TestShownTotalEqualsChargedTotal:
         storage.upsert_drop(journey_drop("2026-09-29", cap=20))
 
         lines = [
-            {"item": "german-cheesecake", "unit": "slice", "quantity": 2},
-            {"item": "german-cheesecake", "unit": "whole", "quantity": 1},
+            {"item": "cheesecake", "unit": "slice", "quantity": 2},
+            {"item": "cheesecake", "unit": "whole", "quantity": 1},
             {"item": "apple-strudel", "unit": "slice", "quantity": 1},
         ]
         cart = {
             "items": [
-                {"slug": "german-cheesecake", "unit": "slice", "qty": 2},
-                {"slug": "german-cheesecake", "unit": "whole", "qty": 1},
+                {"slug": "cheesecake", "unit": "slice", "qty": 2},
+                {"slug": "cheesecake", "unit": "whole", "qty": 1},
                 {"slug": "apple-strudel", "unit": "slice", "qty": 1},
             ]
         }
@@ -172,7 +175,7 @@ class TestShownTotalEqualsChargedTotal:
         availability = browser.get(f"{live_server}/api/v1/availability").json()
         assert "tax_percent" in availability, "the API must publish its tax rate"
 
-        cart = {"items": [{"slug": "german-cheesecake", "unit": "slice", "qty": 2}]}
+        cart = {"items": [{"slug": "cheesecake", "unit": "slice", "qty": 2}]}
         shown = _render_cart(live_server, cart)
 
         if availability["tax_percent"] is None:
@@ -189,8 +192,8 @@ class TestShownTotalEqualsChargedTotal:
         """The receipt and the cart must not disagree with each other."""
         storage.upsert_drop(journey_drop("2026-09-29", cap=20))
 
-        lines = [{"item": "german-cheesecake", "unit": "slice", "quantity": 2}]
-        cart = {"items": [{"slug": "german-cheesecake", "unit": "slice", "qty": 2}]}
+        lines = [{"item": "cheesecake", "unit": "slice", "quantity": 2}]
+        cart = {"items": [{"slug": "cheesecake", "unit": "slice", "qty": 2}]}
         shown = _render_cart(live_server, cart)
         created = _place_order(browser, live_server, lines)
 
@@ -239,7 +242,7 @@ class TestPickupMarketsAreResolvable:
             "these markets are sold but missing from the site's order-status map, "
             "so the pickup card would render with no address or hours:\n  - "
             + "\n  - ".join(unresolvable)
-            + "\nAdd them to site/content/locations/ and rebuild."
+            + "\nAdd them to the deploying site's locations data and rebuild."
         )
 
     def test_every_market_entry_has_the_fields_the_card_renders(self, live_server, storage):

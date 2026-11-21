@@ -19,7 +19,7 @@ from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
 
@@ -32,6 +32,7 @@ from ..storage.sqlite import SQLiteStorage
 from .schemas import CreateOrderRequest, QuoteRequest
 
 TEMPLATES_DIR = Path(__file__).parent.parent / "templates"
+ASSETS_DIR = Path(__file__).parent.parent / "assets"
 
 
 def build_rails(config):
@@ -136,6 +137,18 @@ def create_app(config_path=None, config=None) -> FastAPI:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s:%(name)s:%(message)s")
     app.state.tailgate_service = service_instance  # test/introspection hook
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+
+    # -- shippable front-end components -----------------------------------
+    # The canonical widget is packaged with the service, so an integration
+    # never copies files: point a <script> at this URL and the widget is
+    # always in sync with the API it talks to.
+    @app.get("/widget/tailgate-widget.js")
+    async def widget_script() -> Response:
+        return FileResponse(
+            ASSETS_DIR / "tailgate-widget.js",
+            media_type="text/javascript",
+            headers={"Cache-Control": "public, max-age=300"},
+        )
 
     if cfg.server.site_origin:
         app.add_middleware(
@@ -318,7 +331,7 @@ def create_app(config_path=None, config=None) -> FastAPI:
         # Human-readable names travel with the order, resolved at read time so a
         # rename in the catalog shows up on old orders. A client that had to
         # build these names from /availability would degrade to printing raw
-        # slugs (`Pickup: west-asheville`) whenever availability is unreachable
+        # slugs (`Pickup: downtown-market`) whenever availability is unreachable
         # or the drop has aged out of the publish window — which is exactly
         # when a customer opens their receipt.
         lines = []
@@ -407,7 +420,7 @@ def create_app(config_path=None, config=None) -> FastAPI:
         if len(address) > 300 or len(order) > 80:
             raise HTTPException(status_code=422, detail="invalid parameters")
         ics = delivery_run_ics(
-            merchant_name=cfg.merchant.name or "3pm pre-order",
+            merchant_name=cfg.merchant.name or "pre-order",
             delivery_date=date,
             address=address,
             order_id=order,

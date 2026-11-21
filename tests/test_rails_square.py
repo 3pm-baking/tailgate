@@ -59,7 +59,7 @@ class TestCreatePayment:
 
     async def test_note_attached_to_line_items(self, square_rail, square_transport) -> None:
         order = make_order()
-        note = "Pickup: West Asheville Tailgate Market, Tue Sep 29 15:30–18:30"
+        note = "Pickup: Downtown Farmers Market, Tue Sep 29 15:30–18:30"
         await square_rail.create_payment(order, note=note)
         items = json_loads(square_transport.calls[0].content)["order"]["line_items"]
         assert all(item["note"] == note for item in items)

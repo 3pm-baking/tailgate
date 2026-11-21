@@ -36,8 +36,8 @@ class DeliveryConfig(BaseModel):
     # re-quoting the same address inside the TTL is answered from memory
     cache_minutes: int = 240
     request_timeout_seconds: float = 10.0
-    # Where delivery drives FROM: the instance's own origin (e.g. the bakery
-    # or home kitchen), never a customer-visible value on the wire. The
+    # Where delivery drives FROM: the instance's own origin (e.g. the vendor's
+    # kitchen), never a customer-visible value on the wire. The
     # customer types the destination; every quote measures from here.
     origin: str | None = None
 

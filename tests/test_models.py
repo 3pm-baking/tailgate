@@ -23,7 +23,7 @@ def make_order(status: OrderStatus = OrderStatus.PENDING) -> Order:
         id="abc123",
         drop_id="d1",
         fulfillment_type="pickup",
-        pickup_point_slug="west-asheville",
+        pickup_point_slug="downtown-market",
         lines=(
             OrderLine(item_slug="cheesecake", unit_name="slice", quantity=2, unit_price_cents=600),
         ),

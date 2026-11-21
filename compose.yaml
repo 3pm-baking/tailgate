@@ -27,9 +27,6 @@ services:
     #   behind the tunnel, and admin stays 403 off-tailnet
     network_mode: host
     command:
-      - uv
-      - run
-      - --no-sync
       - python
       - -m
       - tailgate.main

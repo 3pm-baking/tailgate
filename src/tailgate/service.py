@@ -168,7 +168,7 @@ class TailgateService:
     # -- delivery quoting -------------------------------------------------
     def _delivery_origin(self, drop: Drop, option) -> str | None:
         """Where delivery drives from: the instance's configured origin
-        (delivery.origin — the bakery, not a market) wins over the drop's
+        (delivery.origin — the vendor's origin, not a market) wins over the drop's
         per-drop origin and the pickup-point address, so a deploying
         application can quote from where it bakes rather than where it
         sells. Nothing here ever reaches the frontend: it is config-side
@@ -253,7 +253,7 @@ class TailgateService:
                             ],
                             "default_fee_cents": option.delivery.default_fee_cents,
                             # the quote origin never travels: it is instance
-                            # config (where the bakery is), not public data
+                            # config (where the vendor is), not public data
                             # pricing rule travels with availability so the
                             # front end never bakes its own copy
                             "quote": {

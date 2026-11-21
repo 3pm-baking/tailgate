@@ -29,8 +29,8 @@ seed_drops = _load()
 
 
 EVENT = {
-    "slug": "west-asheville",
-    "label": "West Asheville Tailgate Market",
+    "slug": "downtown-market",
+    "label": "Downtown Farmers Market",
     "window_start": "15:30",
     "window_end": "18:30",
 }
@@ -82,8 +82,8 @@ def test_the_whole_carries_pickup_and_delivery() -> None:
 @pytest.mark.parametrize("cutoff_hours", [48, 72])
 def test_cutoff_is_lead_time_before_pickup(cutoff_hours: int) -> None:
     drop = seed_drops.build_drop(
-        "2026-10-13-west-asheville",
-        {**EVENT, "address": "718 Haywood Rd"},
+        "2026-10-13-downtown-market",
+        {**EVENT, "address": "123 Main St"},
         date(2026, 10, 13),
         {"items": [entry("x", unit="each", price_cents=100)], "item_cap": 6},
         schedule={"timezone": "America/New_York", "delivery": {"units": []}},
@@ -119,7 +119,7 @@ def build_drop_with(catalog: dict, address: str | None = None, schedule=None) ->
         catalog, schedule = catalog
     event = {**EVENT, **({"address": address} if address else {})}
     return seed_drops.build_drop(
-        "2026-10-13-west-asheville",
+        "2026-10-13-downtown-market",
         event,
         date(2026, 10, 13),
         catalog,
@@ -139,8 +139,10 @@ def test_delivery_block_publishes_a_delivery_option() -> None:
 
 
 def test_delivery_origin_defaults_to_the_event_address() -> None:
-    drop = build_drop_with(delivery_catalog(), address="718 Haywood Rd, Asheville")
-    assert drop["fulfillment_options"][1]["delivery"]["origin"] == ("718 Haywood Rd, Asheville")
+    drop = build_drop_with(delivery_catalog(), address="123 Main St, Springfield, NC 28799")
+    assert drop["fulfillment_options"][1]["delivery"]["origin"] == (
+        "123 Main St, Springfield, NC 28799"
+    )
 
 
 def test_delivery_marks_only_the_configured_units() -> None:

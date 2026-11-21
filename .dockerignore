@@ -1,0 +1,20 @@
+# keep the build context lean; only pyproject/uv.lock/README/src enter the image
+.git
+.gitignore
+.venv
+.ruff_cache
+.pytest_cache
+__pycache__
+**/__pycache__
+*.pyc
+
+# secrets and instance config never enter the image
+.env
+tailgate.yaml
+
+# host-side artifacts
+data/
+tests/
+docs/
+scripts/
+compose.yaml

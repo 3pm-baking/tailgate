@@ -33,7 +33,7 @@ def make_order(
         id=order_id,
         drop_id=drop_id,
         fulfillment_type="pickup",
-        pickup_point_slug="west-asheville",
+        pickup_point_slug="downtown-market",
         lines=(
             OrderLine(
                 item_slug="cheesecake", unit_name="slice", quantity=qty, unit_price_cents=600
@@ -244,7 +244,7 @@ class TestHealth:
             "newsletter_enabled": False,
             "drops": [
                 {
-                    "drop_id": "2026-10-06-west-asheville",
+                    "drop_id": "2026-10-06-downtown-market",
                     "items": [],
                     "fulfillment_options": [
                         {
@@ -292,7 +292,7 @@ class TestHealth:
             "generated_at": "x",
             "drops": [
                 {
-                    "drop_id": "2026-10-06-west-asheville",
+                    "drop_id": "2026-10-06-downtown-market",
                     "items": [],
                     "fulfillment_options": [
                         {
@@ -318,7 +318,7 @@ class TestHealth:
             "generated_at": "x",
             "drops": [
                 {
-                    "drop_id": "2026-10-06-west-asheville",
+                    "drop_id": "2026-10-06-downtown-market",
                     "items": [],
                     "fulfillment_options": [
                         {
@@ -331,7 +331,7 @@ class TestHealth:
                     ],
                 },
                 {
-                    "drop_id": "2026-10-13-west-asheville",
+                    "drop_id": "2026-10-13-downtown-market",
                     "items": [],
                     "fulfillment_options": [
                         {
@@ -359,7 +359,7 @@ class TestHealth:
             "generated_at": "x",
             "drops": [
                 {
-                    "drop_id": "2026-12-22-west-asheville",
+                    "drop_id": "2026-12-22-downtown-market",
                     "items": [],
                     "fulfillment_options": [
                         {
@@ -385,7 +385,7 @@ class TestHealth:
             "generated_at": "x",
             "drops": [
                 {
-                    "drop_id": "2026-10-13-west-asheville",
+                    "drop_id": "2026-10-13-downtown-market",
                     "items": [],
                     "fulfillment_options": [
                         {
@@ -509,7 +509,7 @@ class TestHealth:
                 "generated_at": "x",
                 "drops": [
                     {
-                        "drop_id": "2026-10-06-west-asheville",
+                        "drop_id": "2026-10-06-downtown-market",
                         "items": [],
                         "fulfillment_options": [
                             {

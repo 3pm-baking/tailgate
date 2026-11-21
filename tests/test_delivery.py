@@ -175,7 +175,7 @@ class ExplodingProvider(FakeProvider):
 @pytest.mark.anyio
 async def test_quoter_within_range() -> None:
     quoter = DeliveryQuoter(FakeProvider(15), cents_per_hour=2000)
-    result = await quoter.quote("market", "22 Haywood Rd")
+    result = await quoter.quote("market", "42 Park Ave")
     assert result == {
         "ok": True,
         "minutes_one_way": 15,
@@ -197,7 +197,7 @@ async def test_quoter_refuses_beyond_max() -> None:
 @pytest.mark.anyio
 async def test_quoter_soft_failure_on_outage() -> None:
     quoter = DeliveryQuoter(ExplodingProvider(15), cents_per_hour=2000)
-    result = await quoter.quote("market", "22 Haywood Rd")
+    result = await quoter.quote("market", "42 Park Ave")
     assert result["reason"] is UNAVAILABLE
     assert result["ok"] is False
 
@@ -206,12 +206,12 @@ async def test_quoter_soft_failure_on_outage() -> None:
 async def test_quoter_caches_the_same_address() -> None:
     provider = FakeProvider(15)
     quoter = DeliveryQuoter(provider, cents_per_hour=2000, cache_seconds=60)
-    first = await quoter.quote("market", "22 Haywood Rd")
-    second = await quoter.quote("market", "22 Haywood Rd")
+    first = await quoter.quote("market", "42 Park Ave")
+    second = await quoter.quote("market", "42 Park Ave")
     assert provider.calls == 1  # second answer from memory
     assert first == second
     # a different address still round-trips
-    await quoter.quote("market", "12 Haywood Rd")
+    await quoter.quote("market", "12 Main St Rd")
     assert provider.calls == 2
 
 
@@ -225,10 +225,10 @@ async def test_quoter_cache_expires() -> None:
 
     provider = FakeProvider(15)
     quoter = DeliveryQuoter(provider, cents_per_hour=2000, cache_seconds=60, clock=clock)
-    await quoter.quote("market", "22 Haywood Rd")
+    await quoter.quote("market", "42 Park Ave")
     # beyond the TTL: the next call misses (entries read at increasing times)
     quoter.cache_seconds = 0  # expire by disabling
-    await quoter.quote("market", "22 Haywood Rd")
+    await quoter.quote("market", "42 Park Ave")
     assert provider.calls == 2
 
 
@@ -272,7 +272,7 @@ def delivery_service(tmp_path, fake_quoter) -> TailgateService:
     storage.migrate()
     from tests.conftest import make_drop
 
-    drop = make_drop("d1", delivery=True, origin="718 Haywood Rd")
+    drop = make_drop("d1", delivery=True, origin="123 Main St")
     storage.upsert_drop(drop)
     return TailgateService(config, storage, {"cash": CashRail()}, quoter=fake_quoter)
 
@@ -283,7 +283,7 @@ def delivery_lines() -> list[dict]:
 
 @pytest.mark.anyio
 async def test_quote_delivery_returns_fee(delivery_service: TailgateService) -> None:
-    result = await delivery_service.quote_delivery("d1", "22 Haywood Rd")
+    result = await delivery_service.quote_delivery("d1", "42 Park Ave")
     assert result["ok"] is True
     assert result["minutes_one_way"] == 15
     assert result["fee_cents"] == 1000
@@ -304,11 +304,11 @@ async def test_create_delivery_order_with_address(
         customer_name="Jane",
         customer_contact="jane@example.com",
         rail_slug="cash",
-        address="22 Haywood Rd, Asheville",
+        address="42 Park Ave, Springfield, NC 28799",
     )
     order = result.order
     assert order.fee_cents == 1000
-    assert order.delivery_address == "22 Haywood Rd, Asheville"
+    assert order.delivery_address == "42 Park Ave, Springfield, NC 28799"
     assert order.total_with_fee_cents == order.item_total_cents + 1000
 
 
@@ -361,7 +361,7 @@ async def test_create_delivery_order_soft_outage_rejected(tmp_path, storage_fact
     storage.migrate()
     from tests.conftest import make_drop
 
-    drop = make_drop("d1", delivery=True, origin="718 Haywood Rd")
+    drop = make_drop("d1", delivery=True, origin="123 Main St")
     storage.upsert_drop(drop)
     service = TailgateService(
         config,
@@ -378,7 +378,7 @@ async def test_create_delivery_order_soft_outage_rejected(tmp_path, storage_fact
             customer_name="Jane",
             customer_contact="jane@example.com",
             rail_slug="cash",
-            address="22 Haywood Rd",
+            address="42 Park Ave",
         )
     assert excinfo.value.reason == "quote_unavailable"
 
@@ -427,12 +427,12 @@ async def test_quota_origin_defaults_to_pickup_point(delivery_service: TailgateS
         update={"fulfillment_options": (option.model_copy(update={"delivery": delivery}),)},
     )
     delivery_service.storage.upsert_drop(rewritten)
-    result = await delivery_service.quote_delivery("d1", "22 Haywood Rd")
+    result = await delivery_service.quote_delivery("d1", "42 Park Ave")
     assert result["ok"] is False  # the pickup point fixture has no address
     assert result["reason"] == UNAVAILABLE
 
     # and with an address set, quoting succeeds through the pickup point
-    point = PickupPoint(slug="west-asheville", label="West Asheville", address="718 Haywood Rd")
+    point = PickupPoint(slug="downtown-market", label="Downtown", address="123 Main St")
     pickup_option = rewritten.fulfillment_options[0].model_copy(update={"pickup_points": (point,)})
     delivery_service.storage.upsert_drop(
         rewritten.model_copy(
@@ -445,7 +445,7 @@ async def test_quota_origin_defaults_to_pickup_point(delivery_service: TailgateS
             },
         )
     )
-    result = await delivery_service.quote_delivery("d1", "22 Haywood Rd")
+    result = await delivery_service.quote_delivery("d1", "42 Park Ave")
     assert result["ok"] is True
 
 
@@ -461,16 +461,16 @@ async def test_availability_carries_quote_policy(delivery_service: TailgateServi
 
 @pytest.mark.anyio
 async def test_origin_never_reaches_the_wire(delivery_service: TailgateService) -> None:
-    """The bakery origin is config-side only: no availability payload, no
+    """The vendor origin is config-side only: no availability payload, no
     quote response, nothing the frontend can read carries an address."""
     import json
 
     availability = delivery_service.availability()
     serialized = json.dumps(availability)
-    # the delivery_service fixture's drop origin is '718 Haywood Rd'
-    assert "Haywood" not in serialized
-    quote = await delivery_service.quote_delivery("d1", "22 Haywood Rd")
-    assert "Haywood" not in json.dumps(quote)
+    # the delivery_service fixture's drop origin is '123 Main St'
+    assert "Main St" not in serialized
+    quote = await delivery_service.quote_delivery("d1", "42 Park Ave")
+    assert "Main St" not in json.dumps(quote)
 
 
 @pytest.mark.anyio
@@ -485,21 +485,21 @@ async def test_config_origin_wins_over_the_drop(tmp_path) -> None:
     config = config.model_copy(
         update={
             "delivery": config.delivery.model_copy(
-                update={"origin": "1 Example Street, Anytown, ST 00000"}
+                update={"origin": "789 Oak Ave, Springfield, NC 28799"}
             )
         }
     )
     storage = SQLiteStorage(config.server.db_path)
     storage.migrate()
-    drop = make_drop("d1", delivery=True, origin="718 Haywood Rd")
+    drop = make_drop("d1", delivery=True, origin="123 Main St")
     storage.upsert_drop(drop)
     provider = FakeProvider(15)
     fake = DeliveryQuoter(provider, cents_per_hour=2000)
     service = TailgateService(config, storage, {"cash": CashRail()}, quoter=fake)
 
-    await service.quote_delivery("d1", "22 Haywood Rd")
+    await service.quote_delivery("d1", "42 Park Ave")
     # the provider's first argument IS the origin the quote measured from
-    assert provider.origins == ["1 Example Street, Anytown, ST 00000"]
+    assert provider.origins == ["789 Oak Ave, Springfield, NC 28799"]
 
 
 # ---------------------------------------------------------------------------
@@ -547,11 +547,11 @@ async def test_open_distance_parses_distance_matrix_shape() -> None:
         return distance_matrix_response(duration_value=905)  # 15.08 -> 16
 
     provider = open_distance_client(handler)
-    minutes = await provider.one_way_minutes("718 Haywood Rd", "22 Haywood Rd")
+    minutes = await provider.one_way_minutes("123 Main St", "42 Park Ave")
     assert minutes == 16
     assert captured["mode"] == "driving"
-    assert captured["origins"] == "718 Haywood Rd"
-    assert captured["destinations"] == "22 Haywood Rd"
+    assert captured["origins"] == "123 Main St"
+    assert captured["destinations"] == "42 Park Ave"
 
 
 @pytest.mark.anyio
@@ -587,7 +587,7 @@ async def test_config_builds_open_distance_without_a_key(tmp_path) -> None:
     )
     q = build_quoter(enabled_no_key)
     assert isinstance(q, DeliveryQuoter)
-    assert q.cents_per_hour == 2000  # the config default is the 3pm-unowned rule
+    assert q.cents_per_hour == 2000  # the config default is the default no-key rule
 
     google_no_key = load_config(
         data={
@@ -659,7 +659,7 @@ async def test_delivery_notice_days_gives_a_clear_rejection(
             customer_name="Jane",
             customer_contact="jane@example.com",
             rail_slug="cash",
-            address="22 Haywood Rd, Asheville",
+            address="42 Park Ave, Springfield, NC 28799",
         )
     assert excinfo.value.reason == "delivery_notice"
 
@@ -678,7 +678,7 @@ async def test_two_days_notice_is_a_passing_floor(
             customer_name="Jane",
             customer_contact="jane@example.com",
             rail_slug="cash",
-            address="22 Haywood Rd, Asheville",
+            address="42 Park Ave, Springfield, NC 28799",
         )
     assert excinfo.value.reason == "delivery_notice"
 
@@ -697,7 +697,7 @@ async def test_two_calendar_days_out_is_the_passing_floor(
         customer_name="Jane",
         customer_contact="jane@example.com",
         rail_slug="cash",
-        address="22 Haywood Rd, Asheville",
+        address="42 Park Ave, Springfield, NC 28799",
     )
     assert result.order.fee_cents == 1000
 
@@ -745,7 +745,7 @@ async def test_delivery_date_any_day_travels_with_the_order(
         customer_name="Jane",
         customer_contact="jane@example.com",
         rail_slug="cash",
-        address="22 Haywood Rd, Asheville",
+        address="42 Park Ave, Springfield, NC 28799",
         delivery_date=(datetime.now(UTC) + timedelta(days=4)).date().isoformat(),
     )
     order = result.order
@@ -768,7 +768,7 @@ async def test_delivery_date_before_the_floor_rejected(
             customer_name="Jane",
             customer_contact="jane@example.com",
             rail_slug="cash",
-            address="22 Haywood Rd, Asheville",
+            address="42 Park Ave, Springfield, NC 28799",
             delivery_date=(datetime.now(UTC) + timedelta(days=1)).date().isoformat(),
         )
     assert excinfo.value.reason == "delivery_notice"
@@ -785,7 +785,7 @@ async def test_delivery_date_bad_shape_rejected(delivery_service: TailgateServic
             customer_name="Jane",
             customer_contact="jane@example.com",
             rail_slug="cash",
-            address="22 Haywood Rd, Asheville",
+            address="42 Park Ave, Springfield, NC 28799",
             delivery_date="10/16/2026",
         )
     assert excinfo.value.reason == "bad_delivery_date"
@@ -805,10 +805,10 @@ async def test_status_payload_carries_the_chosen_delivery_date(
         customer_name="Jane",
         customer_contact="jane@example.com",
         rail_slug="cash",
-        address="22 Haywood Rd",
+        address="42 Park Ave",
         delivery_date=chosen,
     )
     stored = delivery_service.storage.get_order(result.order.id)
     assert stored.delivery_date == chosen
     # the status read is at the API layer; service-side check is storage-level
-    assert stored.delivery_address == "22 Haywood Rd"
+    assert stored.delivery_address == "42 Park Ave"

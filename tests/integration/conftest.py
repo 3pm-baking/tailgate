@@ -2,8 +2,8 @@
 
 * ``live_server``: the actual FastAPI app under a real uvicorn server on a
   loopback port (real HTTP: CORS, cookies, redirects, content types).
-* ``static_site``: the fixture site (index.html + widget.js — the prototype
-  for the example.com integration) served on a second port,
+* ``static_site``: the fixture site (index.html + the packaged widget — the working
+  example of a consuming site) served on a second port,
   with ``window.TAILGATE_API_BASE`` substituted to the live server URL.
 * Square stays mocked (``httpx2.MockTransport``); the webhook signature is
   verified against the live server's real URL.
@@ -39,6 +39,7 @@ from tailgate.rails.square import SquareRail
 from tailgate.storage.sqlite import SQLiteStorage
 
 STATIC_SITE_DIR = Path(__file__).parent / "static_site"
+WIDGET_ASSET = Path(app_module.__file__).parent.parent / "assets" / "tailgate-widget.js"
 WEBHOOK_KEY = "test-signature-key"
 
 
@@ -63,8 +64,8 @@ def journey_drop(
     """A realistic drop: slices for pickup, whole cakes for pickup+delivery."""
     cutoff = cutoff or datetime.now(UTC) + timedelta(days=2)
     cheesecake = Item(
-        slug="german-cheesecake",
-        name="German Cheesecake",
+        slug="cheesecake",
+        name="Cheesecake",
         units=(
             Unit(
                 name="slice",
@@ -100,8 +101,8 @@ def journey_drop(
                 # Labels must match the site's market names (…Tailgate Market):
                 # the status page resolves a pickup point to an address by
                 # looking this exact string up in its baked markets map.
-                PickupPoint(slug="west-asheville", label="West Asheville Tailgate Market"),
-                PickupPoint(slug="black-mountain", label="Black Mountain Tailgate Market"),
+                PickupPoint(slug="downtown-market", label="Downtown Farmers Market"),
+                PickupPoint(slug="uptown-market", label="Uptown Farmers Market"),
             ),
         )
     ]
@@ -116,8 +117,8 @@ def journey_drop(
                 # reads it when no explicit delivery date was chosen
                 pickup_at=cutoff,
                 delivery=DeliveryOption(
-                    zones=("asheville-city",),
-                    fee_tiers=(("asheville-city", 500),),
+                    zones=("city-center",),
+                    fee_tiers=(("city-center", 500),),
                     default_fee_cents=1000,
                 ),
                 min_order_cents=4000,
@@ -127,9 +128,7 @@ def journey_drop(
         id=drop_id,
         items=(cheesecake, strudel),
         fulfillment_options=tuple(options),
-        capacity=Capacity(
-            item_caps={"german-cheesecake": cap, "apple-strudel": cap}, total_cap=100
-        ),
+        capacity=Capacity(item_caps={"cheesecake": cap, "apple-strudel": cap}, total_cap=100),
     )
 
 
@@ -285,7 +284,9 @@ def static_site(live_server, tmp_path):
     dest.mkdir()
     index = (STATIC_SITE_DIR / "index.html").read_text()
     (dest / "index.html").write_text(index.replace("__API_BASE__", live_server))
-    (dest / "widget.js").write_text((STATIC_SITE_DIR / "widget.js").read_text())
+    # the packaged artifact is the single source of truth: the fixture site
+    # serves exactly the widget the service ships at /widget/tailgate-widget.js
+    (dest / "widget.js").write_text(WIDGET_ASSET.read_text())
 
     handler = functools.partial(SimpleHTTPRequestHandler, directory=str(dest))
     port = free_port()

@@ -22,6 +22,20 @@ JavaScript can call it directly — no server of your own needed.
 
 ## 1. Availability widget
 
+The quickest integration needs no code of your own. The service serves its
+own widget, packaged with the API it talks to:
+
+```html
+<div id="tailgate-widget"></div>
+<script src="https://preorder.yourdomain.com/widget/tailgate-widget.js"></script>
+```
+
+The widget renders drops with open/closed badges and sold-out states, and
+hands off to the hosted order form. Self-hosting the file instead of
+copying it is also fine (see the usage header in the file itself).
+
+The raw API underneath:
+
 ```js
 const res = await fetch("https://preorder.yourdomain.com/api/v1/availability");
 const { drops } = await res.json();

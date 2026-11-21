@@ -8,20 +8,28 @@ light owner console and CLI. **No platform fee. Your data, your database, your
 website.**
 
 ```
-customer → your website (widget) → hosted order form → your Square checkout
+customer → your website (widget) → hosted order form → your payment rail
                                      ↓ webhook
                               your database → owner console / CLI / analytics
 ```
 
 ## Why
 
-Hosted platforms (Shopify + apps, bakery SaaS) charge a platform fee on every
-order — typically 5% + $0.50 *on top of* payment processing (~9% all-in on a
-small order) — and keep your order data in their dashboard. tailgate costs
-nothing beyond payment processing (~3.3% + 30¢ for payment links, via your
-own Square account)
-and stores every order in your own database, joinable with whatever analytics
-you already run.
+Hosted platforms (Shopify + apps, farm SaaS) charge a platform fee on every
+order — commonly a few percent per order or $50-$400 a month *on top of*
+payment processing — and keep your order data in their dashboard, gone when
+you cancel.
+
+tailgate adds $0. You bring your own payment processing, and the processing
+rate is whatever your own account charges; tailgate never takes a cut. The
+built-in Square rail uses Square's Checkout API, billed at Square's Online
+API rate (2.9% + 30¢ in the US, on every account tier including free) —
+cheaper than Square's own free routes (payment links and the free Square
+Online store bill 3.3% + 30¢) and the same rate as Square's paid plans.
+Other processors plug in as rails: a rail is a small adapter (create a
+hosted checkout, confirm from a signature-verified webhook), and a cash
+rail ships built in. Orders land in your own SQLite database, joinable with
+whatever analytics you already run.
 
 ## Core concepts (domain-agnostic)
 
@@ -190,7 +198,7 @@ it works with the service stopped and needs no admin password.
 tailgate availability                 # what customers can order right now
 tailgate availability --all           # including drops whose cutoff has passed
 tailgate drops list                   # every drop, closed ones included
-tailgate drops show 2026-10-06-west-asheville
+tailgate drops show 2026-10-06-downtown-market
 tailgate orders list --status pending
 tailgate orders show abc123def456     # lines, totals, lifecycle timeline
 tailgate logs --since 48              # order events, newest first

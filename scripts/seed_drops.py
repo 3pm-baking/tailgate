@@ -18,7 +18,7 @@ Input formats (see docs/examples/ for a filled-in example):
         events:
           - slug: my-market
             label: My Market
-            address: 123 Main St, Asheville, NC   # optional; calendar LOCATION
+            address: 123 Main St, Springfield, NC   # optional; calendar LOCATION
             window_start: "15:30"        # pickup window shown to customers
             window_end: "18:30"
             start_date: 2026-09-01
@@ -288,7 +288,8 @@ def main() -> int:
             post_drop(args.base_url, cookie, drop)
             print(f"published {drop['id']}")
         except urllib.error.HTTPError as exc:
-            print(f"FAILED {drop['id']}: {exc.code} {exc.read().decode()}", file=sys.stderr)
+            body = exc.read().decode()
+            print(f"FAILED {drop['id']}: {exc.code} {body[:200]}", file=sys.stderr)
             return 1
     print(f"\n{len(drops)} drop(s) published.")
     return 0

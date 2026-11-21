@@ -18,7 +18,7 @@ def make_option(window: tuple[str, str] | None = None) -> FulfillmentOption:
     point = make_pickup_point()
     if window:
         point = point.model_copy(
-            update={"window_start": window[0], "window_end": window[1], "address": "718 Haywood"}
+            update={"window_start": window[0], "window_end": window[1], "address": "123 Main St"}
         )
     return FulfillmentOption(
         type=FulfillmentType.PICKUP,
@@ -32,10 +32,10 @@ def make_ics(**overrides) -> str:
     order = make_order()
     option = overrides.pop("option", make_option(("09:00", "12:00")))
     kwargs = {
-        "merchant_name": "Example Bakery",
+        "merchant_name": "Demo Bakery",
         "contact_email": "orders@example.com",
-        "point_label": "West Asheville Tailgate Market",
-        "point_address": "718 Haywood Rd., Asheville, NC 28806",
+        "point_label": "Downtown Farmers Market",
+        "point_address": "123 Main St., Springfield, NC 28799",
         "window_start": "09:00",
         "window_end": "12:00",
         "tz_name": "America/New_York",
@@ -108,8 +108,8 @@ class TestOrderEventIcs:
 
     def test_summary_location_description(self) -> None:
         ics = make_ics()
-        assert "SUMMARY:Example Bakery — pickup at West Asheville Tailgate Market" in ics
-        assert "LOCATION:718 Haywood Rd.\\, Asheville\\, NC 28806" in ics
+        assert "SUMMARY:Demo Bakery — pickup at Downtown Farmers Market" in ics
+        assert "LOCATION:123 Main St.\\, Springfield\\, NC 28799" in ics
         assert "DESCRIPTION:Order" in ics
 
     def test_uid_domain_from_site_origin(self) -> None:
@@ -132,4 +132,4 @@ class TestOrderEventIcs:
 
     def test_fulfillment_word_delivery(self) -> None:
         ics = make_ics(fulfillment_word="delivery")
-        assert "SUMMARY:Example Bakery — delivery at" in ics
+        assert "SUMMARY:Demo Bakery — delivery at" in ics

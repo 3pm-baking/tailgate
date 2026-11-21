@@ -27,7 +27,7 @@ class TestCreateOrder:
         result = await service.create_order(
             drop_id="d1",
             fulfillment_type="pickup",
-            pickup_point_slug="west-asheville",
+            pickup_point_slug="downtown-market",
             lines_spec=lines_spec(),
             customer_name="Jane",
             customer_contact="jane@example.com",
@@ -44,7 +44,7 @@ class TestCreateOrder:
             await service.create_order(
                 drop_id="ghost",
                 fulfillment_type="pickup",
-                pickup_point_slug="west-asheville",
+                pickup_point_slug="downtown-market",
                 lines_spec=lines_spec(),
                 customer_name="J",
                 customer_contact="j@x.com",
@@ -56,7 +56,7 @@ class TestCreateOrder:
             await service.create_order(
                 drop_id="d1",
                 fulfillment_type="pickup",
-                pickup_point_slug="west-asheville",
+                pickup_point_slug="downtown-market",
                 lines_spec=lines_spec(),
                 customer_name="J",
                 customer_contact="j@x.com",
@@ -82,7 +82,7 @@ class TestCreateOrder:
             fulfillment_type="delivery",
             pickup_point_slug=None,
             lines_spec=[
-                {"item": "cheesecake", "unit": "whole", "quantity": 1, "zone": "asheville-city"}
+                {"item": "cheesecake", "unit": "whole", "quantity": 1, "zone": "city-center"}
             ],
             customer_name="J",
             customer_contact="j@x.com",
@@ -98,7 +98,7 @@ class TestCreateOrder:
                 fulfillment_type="delivery",
                 pickup_point_slug=None,
                 lines_spec=[
-                    {"item": "cheesecake", "unit": "whole", "quantity": 1, "zone": "asheville-city"}
+                    {"item": "cheesecake", "unit": "whole", "quantity": 1, "zone": "city-center"}
                 ],
                 customer_name="J",
                 customer_contact="j@x.com",
@@ -110,7 +110,7 @@ class TestCreateOrder:
             await service.create_order(
                 drop_id="d1",
                 fulfillment_type="pickup",
-                pickup_point_slug="west-asheville",
+                pickup_point_slug="downtown-market",
                 lines_spec=lines_spec(qty=3),
                 customer_name="J",
                 customer_contact="j@x.com",
@@ -142,7 +142,7 @@ class TestCreateOrder:
             await service.create_order(
                 drop_id="d1",
                 fulfillment_type="pickup",
-                pickup_point_slug="west-asheville",
+                pickup_point_slug="downtown-market",
                 lines_spec=lines_spec(),
                 customer_name="J",
                 customer_contact="j@x.com",
@@ -169,7 +169,7 @@ class TestCreateOrder:
             await service.create_order(
                 drop_id="d1",
                 fulfillment_type="pickup",
-                pickup_point_slug="west-asheville",
+                pickup_point_slug="downtown-market",
                 lines_spec=lines_spec(),
                 customer_name="Jane",
                 customer_contact="jane@example.com",
@@ -186,7 +186,7 @@ class TestCreateOrder:
             await service.create_order(
                 drop_id="d1",
                 fulfillment_type="pickup",
-                pickup_point_slug="west-asheville",
+                pickup_point_slug="downtown-market",
                 lines_spec=[],
                 customer_name="J",
                 customer_contact="j@x.com",
@@ -212,7 +212,7 @@ class TestAvailability:
             id="o1",
             drop_id="d1",
             fulfillment_type="pickup",
-            pickup_point_slug="west-asheville",
+            pickup_point_slug="downtown-market",
             lines=(
                 OrderLine(
                     item_slug="cheesecake", unit_name="slice", quantity=2, unit_price_cents=600
@@ -277,8 +277,8 @@ class TestAvailability:
     async def test_pickup_at_and_windows_exposed(self, service) -> None:
         pickup_at = NOW + timedelta(days=2, hours=6)
         point = PickupPoint(
-            slug="west-asheville",
-            label="West Asheville Tailgate Market",
+            slug="downtown-market",
+            label="Downtown Farmers Market",
             window_start="15:30",
             window_end="18:30",
         )
@@ -319,7 +319,7 @@ class TestRecoveryTokens:
         created = await service.create_order(
             drop_id="d1",
             fulfillment_type="pickup",
-            pickup_point_slug="west-asheville",
+            pickup_point_slug="downtown-market",
             lines_spec=[{"item": "cheesecake", "unit": "slice", "quantity": 1}],
             customer_name="J",
             customer_contact="j@x.com",
@@ -347,7 +347,7 @@ class TestLookupOrders:
         await service.create_order(
             drop_id="d1",
             fulfillment_type="pickup",
-            pickup_point_slug="west-asheville",
+            pickup_point_slug="downtown-market",
             lines_spec=[{"item": "cheesecake", "unit": "slice", "quantity": 1}],
             customer_name="J",
             customer_contact="jane@example.com",
@@ -403,7 +403,7 @@ class TestWebhook:
         result = await service.create_order(
             drop_id="d1",
             fulfillment_type="pickup",
-            pickup_point_slug="west-asheville",
+            pickup_point_slug="downtown-market",
             lines_spec=lines_spec(),
             customer_name="J",
             customer_contact="j@x.com",
@@ -419,7 +419,7 @@ class TestWebhook:
         result = await service.create_order(
             drop_id="d1",
             fulfillment_type="pickup",
-            pickup_point_slug="west-asheville",
+            pickup_point_slug="downtown-market",
             lines_spec=lines_spec(),
             customer_name="J",
             customer_contact="j@x.com",
@@ -444,7 +444,7 @@ class TestCancellation:
         result = await service.create_order(
             drop_id="d1",
             fulfillment_type="pickup",
-            pickup_point_slug="west-asheville",
+            pickup_point_slug="downtown-market",
             lines_spec=lines_spec(),
             customer_name="J",
             customer_contact="j@x.com",
@@ -459,7 +459,7 @@ class TestCancellation:
         result = await service.create_order(
             drop_id="d1",
             fulfillment_type="pickup",
-            pickup_point_slug="west-asheville",
+            pickup_point_slug="downtown-market",
             lines_spec=lines_spec(),
             customer_name="J",
             customer_contact="j@x.com",
@@ -475,7 +475,7 @@ class TestCancellation:
         result = await service.create_order(
             drop_id="d1",
             fulfillment_type="pickup",
-            pickup_point_slug="west-asheville",
+            pickup_point_slug="downtown-market",
             lines_spec=lines_spec(),
             customer_name="J",
             customer_contact="j@x.com",
@@ -491,7 +491,7 @@ class TestCancellation:
         result = await service.create_order(
             drop_id="d1",
             fulfillment_type="pickup",
-            pickup_point_slug="west-asheville",
+            pickup_point_slug="downtown-market",
             lines_spec=lines_spec(),
             customer_name="J",
             customer_contact="j@x.com",
@@ -508,7 +508,7 @@ class TestCancellation:
         result = await service.create_order(
             drop_id="d1",
             fulfillment_type="pickup",
-            pickup_point_slug="west-asheville",
+            pickup_point_slug="downtown-market",
             lines_spec=lines_spec(),
             customer_name="J",
             customer_contact="j@x.com",
@@ -521,7 +521,7 @@ class TestCancellation:
         result = await service.create_order(
             drop_id="d1",
             fulfillment_type="pickup",
-            pickup_point_slug="west-asheville",
+            pickup_point_slug="downtown-market",
             lines_spec=lines_spec(),
             customer_name="J",
             customer_contact="j@x.com",
@@ -539,7 +539,7 @@ class TestFulfillment:
         result = await service.create_order(
             drop_id="d1",
             fulfillment_type="pickup",
-            pickup_point_slug="west-asheville",
+            pickup_point_slug="downtown-market",
             lines_spec=lines_spec(),
             customer_name="J",
             customer_contact="j@x.com",
@@ -553,7 +553,7 @@ class TestFulfillment:
         result = await service.create_order(
             drop_id="d1",
             fulfillment_type="pickup",
-            pickup_point_slug="west-asheville",
+            pickup_point_slug="downtown-market",
             lines_spec=lines_spec(),
             customer_name="J",
             customer_contact="j@x.com",
@@ -569,7 +569,7 @@ class TestStatusTokens:
         result = await service.create_order(
             drop_id="d1",
             fulfillment_type="pickup",
-            pickup_point_slug="west-asheville",
+            pickup_point_slug="downtown-market",
             lines_spec=lines_spec(),
             customer_name="J",
             customer_contact="j@x.com",

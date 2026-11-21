@@ -38,10 +38,10 @@ class TestFileBackend:
         assert "body" in content
 
     async def test_reply_to_included_when_set(self, outbox: Path) -> None:
-        notifier = make_notifier(outbox, reply_to="mary@example.com")
+        notifier = make_notifier(outbox, reply_to="demo@example.com")
         await notifier.send("jane@example.com", "links", "body")
         content = next(outbox.glob("*.txt")).read_text()
-        assert "Reply-To: mary@example.com" in content
+        assert "Reply-To: demo@example.com" in content
 
     async def test_no_reply_to_when_unset(self, outbox: Path) -> None:
         notifier = make_notifier(outbox)
@@ -52,9 +52,9 @@ class TestFileBackend:
 
 class TestSmtpBackend:
     async def test_reply_to_header_set(self, outbox: Path) -> None:
-        notifier = make_notifier(outbox, backend="smtp", reply_to="mary@example.com")
+        notifier = make_notifier(outbox, backend="smtp", reply_to="demo@example.com")
         message = notifier._build_message("jane@example.com", "links", "body")
-        assert message["Reply-To"] == "mary@example.com"
+        assert message["Reply-To"] == "demo@example.com"
         assert message["From"] == "orders@example.com"
 
     async def test_no_reply_to_header_when_unset(self, outbox: Path) -> None:

@@ -99,7 +99,7 @@ class Route:
             # user-agents — discord.com webhooks need a browser-like UA.
             self._client = httpx.AsyncClient(
                 timeout=10,
-                headers={"User-Agent": "tailgate/1.0 (+https://github.com/3pm-baking)"},
+                headers={"User-Agent": "tailgate/1.0"},
             )
         return self._client
 
@@ -159,7 +159,7 @@ def calendar_url(delivery_date: str, address: str, order_id: str) -> str:
     )
     params = {
         "action": "TEMPLATE",
-        "text": f"Delivery run: 3pm pre-order {order_id}",
+        "text": f"Delivery run: pre-order {order_id}",
         "dates": f"{compact}/{next_day_compact}",
         "location": address,
     }

@@ -78,8 +78,8 @@ def make_item(slug: str = "cheesecake", *, units: tuple[Unit, ...] | None = None
     )
 
 
-def make_pickup_point(slug: str = "west-asheville") -> PickupPoint:
-    return PickupPoint(slug=slug, label="West Asheville Tailgate Market")
+def make_pickup_point(slug: str = "downtown-market") -> PickupPoint:
+    return PickupPoint(slug=slug, label="Downtown Farmers Market")
 
 
 def make_drop(
@@ -117,8 +117,8 @@ def make_drop(
                 # two-day notice and the site's date picker read it
                 pickup_at=delivery_cutoff or (pickup_cutoff or NOW + timedelta(days=2)),
                 delivery=DeliveryOption(
-                    zones=("asheville-city",),
-                    fee_tiers=fee_tiers or (("asheville-city", 500),),
+                    zones=("city-center",),
+                    fee_tiers=fee_tiers or (("city-center", 500),),
                     default_fee_cents=1000,
                     origin=origin,
                 ),
@@ -148,7 +148,7 @@ def make_order(status: str = "pending") -> Order:
         id="abc123",
         drop_id="d1",
         fulfillment_type="pickup",
-        pickup_point_slug="west-asheville",
+        pickup_point_slug="downtown-market",
         lines=(
             OrderLine(item_slug="cheesecake", unit_name="slice", quantity=2, unit_price_cents=600),
         ),

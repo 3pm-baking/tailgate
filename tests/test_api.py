@@ -54,7 +54,7 @@ def seeded_storage(config, storage):
 ORDER_BODY = {
     "drop_id": "d1",
     "fulfillment_type": "pickup",
-    "pickup_point": "west-asheville",
+    "pickup_point": "downtown-market",
     "lines": [{"item": "cheesecake", "unit": "slice", "quantity": 2}],
     "name": "Jane Doe",
     "contact": "jane@example.com",
@@ -161,7 +161,7 @@ class TestOrderStatus:
         """The status page must never have to print a slug.
 
         A client that builds display names from /availability degrades to
-        `Pickup: west-asheville` and `german-cheesecake` exactly when
+        `Pickup: downtown-market` and `cheesecake` exactly when
         availability is unreachable or the drop has aged out of the publish
         window — which is when a customer opens their receipt. So the pickup
         label and the per-line item names travel with the order itself.
@@ -171,8 +171,8 @@ class TestOrderStatus:
             f"/api/v1/orders/{created['order_ref']}", params={"token": created["status_token"]}
         ).json()
 
-        assert data["pickup_point"] == "west-asheville"  # slug still present
-        assert data["pickup_label"] == "West Asheville Tailgate Market"  # and the label
+        assert data["pickup_point"] == "downtown-market"  # slug still present
+        assert data["pickup_label"] == "Downtown Farmers Market"  # and the label
         line = data["lines"][0]
         assert line["item_slug"] == "cheesecake"
         assert line["item_name"] == "Cheesecake"
@@ -334,17 +334,17 @@ class TestAdminConsole:
 
     def test_deep_link_preserves_drop_id(self, client: TestClient) -> None:
         response = client.get(
-            "/admin/orders?drop_id=2026-11-14-black-mountain",
+            "/admin/orders?drop_id=2026-11-14-uptown-market",
             follow_redirects=False,
         )
         assert response.status_code == 303
         assert response.headers["location"] == (
-            "/admin/login?next=%2Fadmin%2Forders%3Fdrop_id%3D2026-11-14-black-mountain"
+            "/admin/login?next=%2Fadmin%2Forders%3Fdrop_id%3D2026-11-14-uptown-market"
         )
 
     def test_login_honors_next(self, client: TestClient, storage) -> None:
         """The hidden next field carries the decoded path; land on it."""
-        target = "/admin/orders?drop_id=2026-11-14-black-mountain"
+        target = "/admin/orders?drop_id=2026-11-14-uptown-market"
         response = client.post(
             "/admin/login",
             data={"password": "test-password", "next": target},
@@ -426,7 +426,7 @@ class TestHostedForm:
             data={
                 "drop_id": "d1",
                 "fulfillment_type": "pickup",
-                "pickup_point": "west-asheville",
+                "pickup_point": "downtown-market",
                 "qty:cheesecake:slice": "2",
                 "name": "Jane",
                 "contact": "jane@example.com",
@@ -442,7 +442,7 @@ class TestHostedForm:
             data={
                 "drop_id": "d1",
                 "fulfillment_type": "pickup",
-                "pickup_point": "west-asheville",
+                "pickup_point": "downtown-market",
                 "qty:cheesecake:slice": "2",
                 "name": "Bot",
                 "contact": "bot@spam.com",
@@ -550,7 +550,7 @@ class TestDeliveryQuote:
             make_drop(
                 "d1",
                 delivery=True,
-                origin="718 Haywood Rd",
+                origin="123 Main St",
                 delivery_cutoff=NOW + timedelta(days=2),
             )
         )
@@ -560,7 +560,7 @@ class TestDeliveryQuote:
         self, quote_client: TestClient, seeded_delivery_storage
     ) -> None:
         response = quote_client.post(
-            "/api/v1/quote", json={"drop_id": "d1", "address": "22 Haywood Rd"}
+            "/api/v1/quote", json={"drop_id": "d1", "address": "42 Park Ave"}
         )
         assert response.status_code == 200
         data = response.json()
@@ -574,7 +574,7 @@ class TestDeliveryQuote:
         self, quote_client: TestClient, seeded_delivery_storage, quote_app
     ) -> None:
         for _ in range(2):
-            quote_client.post("/api/v1/quote", json={"drop_id": "d1", "address": "22 Haywood Rd"})
+            quote_client.post("/api/v1/quote", json={"drop_id": "d1", "address": "42 Park Ave"})
         assert quote_app.state.fake_provider.calls == 1
 
     def test_quote_too_far_is_customer_safe(
@@ -594,11 +594,11 @@ class TestDeliveryQuote:
         # exhaust the quotes-per-hour budget (default 30) with a bogus drop id
         for _ in range(30):
             response = quote_client.post(
-                "/api/v1/quote", json={"drop_id": "ghost", "address": "22 Haywood Rd"}
+                "/api/v1/quote", json={"drop_id": "ghost", "address": "42 Park Ave"}
             )
             assert response.status_code in (200, 400)
         response = quote_client.post(
-            "/api/v1/quote", json={"drop_id": "ghost", "address": "22 Haywood Rd"}
+            "/api/v1/quote", json={"drop_id": "ghost", "address": "42 Park Ave"}
         )
         assert response.status_code == 429
 
@@ -610,7 +610,7 @@ class TestDeliveryQuote:
             "fulfillment_type": "delivery",
             "pickup_point": None,
             "lines": [{"item": "cheesecake", "unit": "whole", "quantity": 1}],
-            "address": "22 Haywood Rd, Asheville",
+            "address": "42 Park Ave, Springfield, NC 28799",
         }
         response = quote_client.post("/api/v1/orders", json=body)
         assert response.status_code == 201, response.json()

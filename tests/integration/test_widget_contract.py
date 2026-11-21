@@ -12,6 +12,16 @@ from datetime import UTC, datetime, timedelta
 from .conftest import journey_drop, seed_drops
 
 
+class TestServedWidget:
+    def test_service_serves_its_own_widget(self, live_server, browser):
+        """The packaged widget is reachable at the URL the docs tell
+        integrators to use."""
+        res = browser.get(f"{live_server}/widget/tailgate-widget.js")
+        assert res.status_code == 200
+        assert res.headers["content-type"].startswith("text/javascript")
+        assert "initTailgateWidget" in res.text
+
+
 class TestAvailabilityContract:
     def test_response_has_everything_the_widget_needs(self, live_server, storage, browser):
         seed_drops(storage, journey_drop("2026-09-29", delivery=True))
@@ -27,10 +37,10 @@ class TestAvailabilityContract:
         assert opt["status"] == "open"
         assert opt["cutoff"]  # ISO string the widget formats
         assert opt["next_open_drop_id"] is None or isinstance(opt["next_open_drop_id"], str)
-        assert any(p["slug"] == "west-asheville" for p in opt["pickup_points"])
+        assert any(p["slug"] == "downtown-market" for p in opt["pickup_points"])
 
         # items: remaining counts, sold-out, units with prices
-        item = next(i for i in drop["items"] if i["slug"] == "german-cheesecake")
+        item = next(i for i in drop["items"] if i["slug"] == "cheesecake")
         assert item["remaining"] == 6
         assert item["sold_out"] is False
         assert item["capacity"] == 6
@@ -43,8 +53,8 @@ class TestAvailabilityContract:
         # delivery option present with its own cutoff, zones, and fee data
         delivery = next(o for o in drop["fulfillment_options"] if o["type"] == "delivery")
         assert delivery["status"] == "open"
-        assert delivery["delivery"]["zones"] == ["asheville-city"]
-        assert delivery["delivery"]["fee_tiers"] == [["asheville-city", 500]]
+        assert delivery["delivery"]["zones"] == ["city-center"]
+        assert delivery["delivery"]["fee_tiers"] == [["city-center", 500]]
         assert delivery["delivery"]["default_fee_cents"] == 1000
 
         # pickup option carries no delivery data
@@ -84,10 +94,10 @@ def journey_order(order_id="o1", qty=1):
         id=order_id,
         drop_id="2026-09-29",
         fulfillment_type="pickup",
-        pickup_point_slug="west-asheville",
+        pickup_point_slug="downtown-market",
         lines=(
             OrderLine(
-                item_slug="german-cheesecake",
+                item_slug="cheesecake",
                 unit_name="slice",
                 quantity=qty,
                 unit_price_cents=600,

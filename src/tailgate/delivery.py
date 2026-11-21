@@ -78,7 +78,7 @@ class GoogleRoutesProvider:
                 "X-Goog-Api-Key": api_key,
                 # reverse-y UA: Google's edge, like Cloudflare, dislikes the
                 # default python user agent.
-                "User-Agent": "tailgate/1.0 (+https://github.com/3pm-baking)",
+                "User-Agent": "tailgate/1.0",
             },
         )
         # element-level paths: computeRouteMatrix answers a flat array of
@@ -147,7 +147,7 @@ class OpenDistanceProvider:
         self._client = client or httpx.AsyncClient(
             timeout=timeout,
             base_url=base_url,
-            headers={"User-Agent": "tailgate/1.0 (+https://github.com/3pm-baking)"},
+            headers={"User-Agent": "tailgate/1.0"},
         )
 
     async def one_way_minutes(self, origin: str, destination: str) -> int:

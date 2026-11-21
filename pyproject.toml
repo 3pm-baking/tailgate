@@ -5,7 +5,7 @@ description = "Self-hosted pre-order engine for market vendors — drops, cutoff
 readme = "README.md"
 requires-python = ">=3.13"
 license = { text = "MIT" }
-authors = [{ name = "Example Bakery" }]
+authors = [{ name = "Will Dean", email = "will@example.com" }]
 dependencies = [
     "fastapi>=0.115",
     "uvicorn>=0.34",

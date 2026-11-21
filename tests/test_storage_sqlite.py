@@ -21,7 +21,7 @@ def make_stored_order(
         id=order_id,
         drop_id=drop_id,
         fulfillment_type="pickup",
-        pickup_point_slug="west-asheville",
+        pickup_point_slug="downtown-market",
         lines=(
             OrderLine(
                 item_slug="cheesecake", unit_name="slice", quantity=qty, unit_price_cents=600

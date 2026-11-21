@@ -1,15 +1,17 @@
 /**
  * tailgate widget — the canonical front-end consumer of the tailgate API.
  *
- * This file is the prototype for the example.com integration:
- * the site ships this exact code, pointed at the service's public URL.
- * The integration tests in tests/integration/ execute this contract.
+ * Packaged with the service and served by it at /widget/tailgate-widget.js,
+ * so an integration never copies files and the widget is always in sync
+ * with the API contract it talks to. The integration tests execute this
+ * contract against a live server.
  *
- * Usage:
+ * Usage (paste into any page, no build step):
  *   <div id="tailgate-widget"></div>
- *   <script>window.TAILGATE_API_BASE = "https://preorder.example.com";</script>
- *   <script src="widget.js"></script>
- *   <script>initTailgateWidget();</script>
+ *   <script src="https://preorder.example.com/widget/tailgate-widget.js"></script>
+ *
+ * Self-hosting the file also works: point window.TAILGATE_API_BASE at the
+ * service's public URL and call initTailgateWidget() after load.
  */
 "use strict";
 

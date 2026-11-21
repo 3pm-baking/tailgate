@@ -66,8 +66,8 @@ def main() -> None:
         },
         "rails": {"square": {"enabled": False}, "cash": {"enabled": True}},
         "merchant": {
-            "name": "Example Bakery",
-            "contact_email": "mary@example.com",
+            "name": "Demo Bakery",
+            "contact_email": "demo@example.com",
         },
         # file backend: recovery emails land in /tmp/tailgate-outbox/ so the
         # find-my-order flow is verifiable locally without an SMTP server
@@ -76,7 +76,7 @@ def main() -> None:
             "backend": "file",
             "outbox_dir": "/tmp/tailgate-outbox",
             "from_addr": "demo@tailgate.local",
-            "reply_to": "mary@example.com",
+            "reply_to": "demo@example.com",
             # demo: repeated testing from one IP; production default is 3
             "lookup_emails_per_contact_per_hour": 60,
         },
@@ -121,7 +121,7 @@ def main() -> None:
                                 "enabled": True,
                                 "environment": "sandbox",
                                 "access_token": sandbox_token,
-                                "location_id": "LF5G5Z009CNF2",
+                                "location_id": "LDEMO00000000",
                             }
                         )
                     }
@@ -134,47 +134,47 @@ def main() -> None:
 
     now = datetime.now(UTC)
     today = datetime.now().astimezone().date()
-    # Real market cadence: West Asheville Tuesdays 3:30–6:30 PM (weekly),
-    # Black Mountain Saturdays 9:00 AM–12:00 PM. Cutoff = pickup − 48h
+    # Demo market cadence: Downtown Tuesdays 3:30–6:30 PM (weekly),
+    # Uptown Saturdays 9:00 AM–12:00 PM. Cutoff = pickup − 48h
     # (the lead-time floor), so "order by" lands on a meaningful clock time.
     next_tuesday = _next_weekday(today, 1)
     next_saturday = _next_weekday(today, 5)
     # Skip a Saturday whose 48h cutoff already passed so the demo always
-    # shows an open Black Mountain card
+    # shows an open Uptown card
     while _local_at(next_saturday, 9, 0) - timedelta(hours=48) <= now:
         next_saturday += timedelta(days=7)
     tuesday_after = next_tuesday + timedelta(days=7)
     past_tuesday = next_tuesday - timedelta(days=7)
 
-    def west_drop(day, *, cutoff=None):
+    def tuesday_drop(day, *, cutoff=None):
         pickup = _local_at(day, 15, 30)
         return build_drop(
             day.isoformat(),
             cutoff=cutoff or (pickup - timedelta(hours=48)),
             pickup_at=pickup,
-            points=(WEST_ASHVILLE_POINT,),
-            caps={"german-cheesecake": 6, "apple-strudel": 12, "russian-pull-cake": 8},
+            points=(DOWNTOWN_POINT,),
+            caps={"cheesecake": 6, "apple-strudel": 12, "russian-pull-cake": 8},
             delivery=True,
         )
 
-    def black_mountain_drop(day, *, cutoff=None):
+    def uptown_drop(day, *, cutoff=None):
         pickup = _local_at(day, 9, 0)
         return build_drop(
             day.isoformat(),
             cutoff=cutoff or (pickup - timedelta(hours=48)),
             pickup_at=pickup,
-            points=(BLACK_MOUNTAIN_POINT,),
-            caps={"german-cheesecake": 6, "apple-strudel": 12, "russian-pull-cake": 8},
+            points=(UPTOWN_POINT,),
+            caps={"cheesecake": 6, "apple-strudel": 12, "russian-pull-cake": 8},
             delivery=True,
         )
 
     # Upcoming markets: open
-    west_open = west_drop(next_tuesday)
-    saturday_open = black_mountain_drop(next_saturday)
-    west_next = west_drop(tuesday_after)
+    tuesday_open = tuesday_drop(next_tuesday)
+    saturday_open = uptown_drop(next_saturday)
+    tuesday_next = tuesday_drop(tuesday_after)
     # Past Tuesday: closed (cutoff passed)
-    west_closed = west_drop(past_tuesday, cutoff=now - timedelta(hours=1))
-    for drop in (west_open, saturday_open, west_next, west_closed):
+    tuesday_closed = tuesday_drop(past_tuesday, cutoff=now - timedelta(hours=1))
+    for drop in (tuesday_open, saturday_open, tuesday_next, tuesday_closed):
         storage.upsert_drop(drop)
 
     # simulate some sales on the Saturday market: 4 cheesecake slices claimed
@@ -185,10 +185,10 @@ def main() -> None:
             id=f"demo{i}",
             drop_id=saturday_open.id,
             fulfillment_type="pickup",
-            pickup_point_slug="black-mountain",
+            pickup_point_slug="uptown-market",
             lines=(
                 OrderLine(
-                    item_slug="german-cheesecake",
+                    item_slug="cheesecake",
                     unit_name="slice",
                     quantity=2,
                     unit_price_cents=600,
@@ -215,7 +215,7 @@ def main() -> None:
             return {
                 "square": SquareRail(
                     access_token=sandbox_token,
-                    location_id="LF5G5Z009CNF2",
+                    location_id="LDEMO00000000",
                     environment="sandbox",
                     webhook_signature_key=webhook_key,
                 ),
@@ -255,28 +255,27 @@ def main() -> None:
         pass
 
 
-# Demo catalog: built from the REAL recipe data — site product YAMLs give
-# slug/title/price (synced from data/recipes), and the recipe files give the
-# real sale_unit (slice/each/cookie...). Whole-cake variants price at 9× the
-# slice, matching observed direct-sale practice ($7 slice → $63 cake).
+# Demo catalog: a small self-contained catalog so the demo runs anywhere
+# without depending on a deploying application's product data. A deploying
+# application seeds its own drops via scripts/seed_drops.py instead.
 DEMO_PRODUCTS: dict[str, dict] = {}
 
-# Real market times (data/markets/registry.yaml):
-#   West Asheville Tailgate — Tuesdays 3:30–6:30 PM, weekly
-#   Black Mountain Tailgate — Saturdays 9:00 AM–12:00 PM, biweekly
-WEST_ASHVILLE_POINT = PickupPoint(
-    slug="west-asheville",
-    label="West Asheville Tailgate Market",
+# Demo market times:
+#   Downtown Farmers Market — Tuesdays 3:30–6:30 PM, weekly
+#   Uptown Farmers Market — Saturdays 9:00 AM–12:00 PM, biweekly
+DOWNTOWN_POINT = PickupPoint(
+    slug="downtown-market",
+    label="Downtown Farmers Market",
     window_start="15:30",
     window_end="18:30",
-    address="718 Haywood Rd., Asheville, NC 28806",
+    address="123 Main St., Springfield, NC 28799",
 )
-BLACK_MOUNTAIN_POINT = PickupPoint(
-    slug="black-mountain",
-    label="Black Mountain Tailgate Market",
+UPTOWN_POINT = PickupPoint(
+    slug="uptown-market",
+    label="Uptown Farmers Market",
     window_start="09:00",
     window_end="12:00",
-    address="First Baptist Church, Black Mountain, NC 28711",
+    address="456 Elm Ave, Uptown, NC 28798",
 )
 
 
@@ -294,36 +293,15 @@ def _local_at(day, hour: int, minute: int) -> datetime:
 
 
 def _load_demo_catalog() -> None:
-    """Load real products from the site sync YAMLs + recipe sale units."""
-    import yaml
-
-    root = Path(__file__).resolve().parents[3]
-    sale_units: dict[str, str] = {}
-    recipes_dir = root / "data" / "recipes"
-    if recipes_dir.exists():
-        for recipe_file in recipes_dir.glob("*.yaml"):
-            recipe = yaml.safe_load(recipe_file.read_text()) or {}
-            if recipe.get("name") and recipe.get("sale_unit"):
-                sale_units[recipe["name"]] = recipe["sale_unit"]
-
-    products_dir = root / "site" / "content" / "products"
-    for subdir in ("also-available", "pantry"):
-        subdir_path = products_dir / subdir
-        if not subdir_path.exists():
-            continue
-        for product_file in sorted(subdir_path.glob("*.yml")):
-            product = yaml.safe_load(product_file.read_text()) or {}
-            slug = product.get("slug")
-            title = product.get("title")
-            price = product.get("price")
-            if not slug or not title or price is None:
-                continue
-            unit_name = sale_units.get(title, "each")
-            DEMO_PRODUCTS[slug] = {
-                "name": title,
-                "price_cents": int(round(float(price) * 100)),
-                "unit": unit_name,
-            }
+    """Populate the small built-in demo catalog."""
+    DEMO_PRODUCTS.update(
+        {
+            "cheesecake": {"name": "Cheesecake", "price_cents": 600, "unit": "slice"},
+            "apple-cake": {"name": "Apple Cake", "price_cents": 500, "unit": "slice"},
+            "poppy-roll": {"name": "Poppy Roll", "price_cents": 800, "unit": "each"},
+            "strudel": {"name": "Apple Strudel", "price_cents": 3000, "unit": "each"},
+        }
+    )
 
 
 _load_demo_catalog()
@@ -344,8 +322,8 @@ def build_drop(drop_id, *, cutoff, pickup_at, points, caps, caps_default=6, deli
                 fulfillment_types=frozenset(types),
             )
         ]
-        # whole-cake variant for slice-based products (9× slice, matching
-        # observed direct-sale practice), deliverable + pickup
+        # whole-cake variant for slice-based products (9× slice premium),
+        # deliverable + pickup
         if unit_name == "slice":
             units.append(
                 Unit(
@@ -373,8 +351,8 @@ def build_drop(drop_id, *, cutoff, pickup_at, points, caps, caps_default=6, deli
                 cutoff=cutoff,
                 pickup_at=pickup_at,
                 delivery=DeliveryOption(
-                    zones=("asheville-city",),
-                    fee_tiers=(("asheville-city", 500),),
+                    zones=("city-center",),
+                    fee_tiers=(("city-center", 500),),
                     default_fee_cents=1000,
                     # demo quoting origin: the market the drop is for
                     origin=points[0].address,
