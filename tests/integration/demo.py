@@ -240,7 +240,11 @@ def main() -> None:
         .read_text()
         .replace("__API_BASE__", f"http://127.0.0.1:{args.api_port}")
     )
-    (dest / "widget.js").write_text((STATIC_SITE_DIR / "widget.js").read_text())
+    # same single source as the tests: the packaged widget asset
+    widget = (
+        Path(__file__).resolve().parents[2] / "src" / "tailgate" / "assets" / "tailgate-widget.js"
+    )
+    (dest / "widget.js").write_text(widget.read_text())
     handler = functools.partial(SimpleHTTPRequestHandler, directory=str(dest))
     httpd = ThreadingHTTPServer(("127.0.0.1", args.site_port), handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
