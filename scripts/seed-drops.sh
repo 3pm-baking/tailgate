@@ -10,6 +10,11 @@
 # Re-running is safe: POST /admin/drops is an upsert, so this refreshes the
 # horizon every time instead of duplicating anything.
 #
+# Defaults: base URL is this machine's tailnet IP (the admin gate is
+# Tailscale-only), schedule/catalog come from data/seed/ when present, else
+# docs/examples/. Override any of them via TAILGATE_SEED_BASE_URL,
+# TAILGATE_SEED_SCHEDULE, TAILGATE_SEED_CATALOG, TAILGATE_SEED_WEEKS.
+#
 # Run manually (--dry-run first, always):
 #   tailgate/scripts/seed-drops.sh --dry-run
 set -euo pipefail
@@ -17,9 +22,39 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO/tailgate"
 
-BASE_URL="${TAILGATE_SEED_BASE_URL:-http://127.0.0.1:8010}"
-SCHEDULE="${TAILGATE_SEED_SCHEDULE:-docs/examples/schedule.yaml}"
-CATALOG="${TAILGATE_SEED_CATALOG:-docs/examples/catalog.yaml}"
+# Default the base URL to this machine's tailnet IP: the admin gate is
+# Tailscale-only (api/admin.py), and under host networking 127.0.0.1 belongs
+# to the Cloudflare tunnel, where admin 403s by design. 2026-11-23: the cron
+# posted to 127.0.0.1 for six weeks and every seed died at the gate.
+BASE_URL="${TAILGATE_SEED_BASE_URL:-}"
+if [[ -z "$BASE_URL" ]]; then
+  TS_IP=$(tailscale ip -4 2>/dev/null | head -n1 || true)
+  if [[ -n "$TS_IP" ]]; then
+    BASE_URL="http://${TS_IP}:8010"
+  else
+    # Off-tailnet (laptop): the API is reachable but admin posts will 403.
+    BASE_URL="http://127.0.0.1:8010"
+  fi
+fi
+
+# Prefer the production seed config when it exists (Pi-side, untracked),
+# falling back to the committed example for fresh checkouts.
+SCHEDULE="${TAILGATE_SEED_SCHEDULE:-}"
+if [[ -z "$SCHEDULE" ]]; then
+  if [[ -f data/seed/schedule.yaml ]]; then
+    SCHEDULE=data/seed/schedule.yaml
+  else
+    SCHEDULE=docs/examples/schedule.yaml
+  fi
+fi
+CATALOG="${TAILGATE_SEED_CATALOG:-}"
+if [[ -z "$CATALOG" ]]; then
+  if [[ -f data/seed/catalog.yaml ]]; then
+    CATALOG=data/seed/catalog.yaml
+  else
+    CATALOG=docs/examples/catalog.yaml
+  fi
+fi
 WEEKS="${TAILGATE_SEED_WEEKS:-90}"   # days; the schedule file bounds the season
 UV="${TAILGATE_UV:-}"
 if [[ -z "$UV" ]]; then
