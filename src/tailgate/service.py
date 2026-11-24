@@ -15,6 +15,7 @@ from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from .config import TailgateConfig
+from .contact import validate_email
 from .cutoff import cancellation_open, check_cutoff, next_open_drop
 from .delivery import TOO_FAR, UNAVAILABLE, DeliveryQuoter, build_quoter
 from .models import (
@@ -506,8 +507,11 @@ class TailgateService:
         """Best-effort newsletter opt-in; never blocks or fails checkout."""
         if not order.newsletter_opt_in or self.newsletter is None:
             return
+        email = validate_email(order.customer_contact)  # Listmonk wants an
+        if email is None:  # address; the contact may be a phone number
+            return
         with contextlib.suppress(Exception):  # an outage must never break checkout
-            await self.newsletter.subscribe(order.customer_contact, order.customer_name)
+            await self.newsletter.subscribe(email, order.customer_name)
 
     def _resolve_lines(
         self, drop: Drop, ftype: FulfillmentType, lines_spec: list[dict]

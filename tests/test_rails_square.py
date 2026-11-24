@@ -69,6 +69,29 @@ class TestCreatePayment:
         items = json_loads(square_transport.calls[0].content)["order"]["line_items"]
         assert all("note" not in item for item in items)
 
+    async def test_email_contact_pre_populates_checkout(
+        self, square_rail, square_transport
+    ) -> None:
+        # the buyer typed their contact once in the cart; Square's page
+        # should not ask again
+        order = make_order().model_copy(update={"customer_contact": "jane@example.com"})
+        await square_rail.create_payment(order)
+        body = json_loads(square_transport.calls[0].content)
+        assert body["pre_populated_data"] == {"buyer_email": "jane@example.com"}
+
+    async def test_phone_contact_pre_populates_e164(self, square_rail, square_transport) -> None:
+        order = make_order().model_copy(update={"customer_contact": "(845) 721-0350"})
+        await square_rail.create_payment(order)
+        body = json_loads(square_transport.calls[0].content)
+        assert body["pre_populated_data"] == {"buyer_phone_number": "+18457210350"}
+
+    async def test_unparseable_contact_omits_pre_populated(
+        self, square_rail, square_transport
+    ) -> None:
+        order = make_order().model_copy(update={"customer_contact": "find me at the stand"})
+        await square_rail.create_payment(order)
+        assert "pre_populated_data" not in json_loads(square_transport.calls[0].content)
+
     async def test_no_tax_by_default(self, square_rail, square_transport) -> None:
         await square_rail.create_payment(make_order())
         assert "taxes" not in json_loads(square_transport.calls[0].content)["order"]

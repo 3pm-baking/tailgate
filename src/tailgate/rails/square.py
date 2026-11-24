@@ -19,6 +19,7 @@ from typing import Any
 
 import httpx2 as httpx
 
+from ..contact import parse_buyer_contact
 from ..models import Order, OrderStatus, transition
 from . import PaymentInstructions, Rail, RailError
 
@@ -113,6 +114,12 @@ class SquareRail(Rail):
             "checkout_options": {"redirect_url": redirect_url},
             "payment_note": manage_note or f"tailgate order {order.id}",
         }
+        # best-effort: Square's checkout arrives with the contact the buyer
+        # already typed in the cart, instead of asking again (parse returns
+        # {} for unclassifiable contacts, and then Square asks from scratch)
+        pre_populated = parse_buyer_contact(order.customer_contact)
+        if pre_populated:
+            body["pre_populated_data"] = pre_populated
         response = await self._client_or_raise().post(
             "/v2/online-checkout/payment-links", json=body
         )
