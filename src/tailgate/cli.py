@@ -28,11 +28,12 @@ import argparse
 import json
 import os
 import sys
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from .config import load_config
 from .models import Drop, OrderStatus
+from .schedule import upcoming_dates
 from .service import TailgateService
 from .storage.sqlite import DropInUseError, SQLiteStorage
 
@@ -530,7 +531,22 @@ def cmd_health(ctx: Context, args) -> int:
     open_drops = [
         d for d in drops if any(o.get("status") == "open" for o in d.get("fulfillment_options", []))
     ]
-    if not open_drops:
+    # Zero open drops means one of two very different things: the seeder
+    # failed while dates are scheduled (a customer-facing outage), or the
+    # season simply has no scheduled dates left (an off-month that should
+    # not page anyone). The schedule file the seeder itself reads tells
+    # them apart; without it, keep the conservative failure.
+    off_season = False
+    if not open_drops and args.schedule:
+        horizon = date.today() + timedelta(days=args.season_horizon_days)
+        try:
+            upcoming = upcoming_dates(Path(args.schedule), date.today(), horizon)
+        except Exception as exc:  # noqa: BLE001 - an unreadable schedule is itself a problem
+            problems.append(f"schedule file {args.schedule} unreadable ({exc})")
+            upcoming = None
+        if upcoming is not None and not upcoming:
+            off_season = True
+    if not open_drops and not off_season:
         if not drops:
             problems.append("no drops at all — seed the schedule forward")
         else:
@@ -538,7 +554,7 @@ def cmd_health(ctx: Context, args) -> int:
                 f"all {len(drops)} drop(s) closed (cutoffs passed) — "
                 "customers see no ordering; seed the schedule forward"
             )
-    elif args.orderable_window_days > 0:
+    elif open_drops and args.orderable_window_days > 0:
         horizon = datetime.now(UTC) + timedelta(days=args.orderable_window_days)
         soon = any(
             o.get("pickup_at") and _parse(o["pickup_at"]) <= horizon
@@ -574,8 +590,25 @@ def cmd_health(ctx: Context, args) -> int:
     site_info: dict = {}
     site_base = (args.site_base_url or "").rstrip("/")
     if site_base:
-        site_info = _health_check_site(site_base, UA)
+        site_info = _health_check_site(site_base, UA, off_season=off_season)
         problems.extend(site_info.pop("problems", []))
+
+    if off_season and not problems:
+        _emit(
+            args,
+            {
+                "ok": True,
+                "base_url": base,
+                "open_drops": 0,
+                "off_season": True,
+                "tax_percent": data["tax_percent"],
+                "newsletter_enabled": data["newsletter_enabled"],
+                **site_info,
+            },
+            f"OK {base}: off-season — no scheduled event dates within "
+            f"{args.season_horizon_days}d; 0 open drop(s) expected",
+        )
+        return 0
 
     if problems:
         for problem in problems:
@@ -588,6 +621,7 @@ def cmd_health(ctx: Context, args) -> int:
             "ok": True,
             "base_url": base,
             "open_drops": len(open_drops),
+            "off_season": off_season,
             "tax_percent": tax,
             "newsletter_enabled": data["newsletter_enabled"],
             **site_info,
@@ -599,7 +633,7 @@ def cmd_health(ctx: Context, args) -> int:
     return 0
 
 
-def _health_check_site(site_base: str, user_agent: str) -> dict:
+def _health_check_site(site_base: str, user_agent: str, *, off_season: bool = False) -> dict:
     """Verify the static site still exposes ordering, from the outside in.
 
     The API can be perfectly healthy while the site a customer visits sells
@@ -647,7 +681,7 @@ def _health_check_site(site_base: str, user_agent: str) -> dict:
         # answering API with something orderable, or every control stays hidden
         try:
             data = json.loads(_health_fetch(f"{baked.rstrip('/')}/api/v1/availability", user_agent))
-            if not any(
+            if not off_season and not any(
                 o.get("status") == "open"
                 for d in data.get("drops", [])
                 for o in d.get("fulfillment_options", [])
@@ -726,6 +760,19 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="public site base URL; assert its home page still exposes ordering "
         "and its baked API base reports an open drop",
+    )
+    health.add_argument(
+        "--schedule",
+        default=os.environ.get("TAILGATE_SCHEDULE_FILE"),
+        help="seed schedule YAML (the same file the seeder reads); lets health "
+        "tell a real zero-open-drops outage from the quiet season",
+    )
+    health.add_argument(
+        "--season-horizon-days",
+        type=int,
+        default=90,
+        help="scheduled dates within this many days count as in-season "
+        "(match the seeder's horizon)",
     )
     health.set_defaults(func=cmd_health)
 

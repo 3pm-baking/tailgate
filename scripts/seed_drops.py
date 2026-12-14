@@ -67,25 +67,7 @@ from zoneinfo import ZoneInfo
 
 import yaml
 
-
-def event_dates(schedule: dict, within: date) -> list[date]:
-    """Event dates on or after `within`, honoring frequency/exclude/extra."""
-    start = date.fromisoformat(str(schedule["start_date"]))
-    end = date.fromisoformat(str(schedule["end_date"]))
-    interval = int(schedule.get("frequency", {}).get("interval_weeks", 1))
-    offset = int(schedule.get("frequency", {}).get("offset_weeks", 0))
-    excluded = {date.fromisoformat(str(d)) for d in schedule.get("exclude_dates", [])}
-    extra = sorted(date.fromisoformat(str(d)) for d in schedule.get("extra_dates", []))
-
-    anchor = start + timedelta(weeks=offset)
-    dates = []
-    d = anchor
-    while d <= end:
-        if d >= within and d not in excluded:
-            dates.append(d)
-        d += timedelta(weeks=interval)
-    dates.extend(e for e in extra if e >= within and e not in excluded)
-    return sorted(set(dates))
+from tailgate.schedule import event_dates
 
 
 def _delivery_units(schedule: dict) -> list[str]:

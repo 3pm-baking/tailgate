@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pytest
 
@@ -564,3 +564,94 @@ def _stub_urlopen(monkeypatch, payload: dict, html_by_prefix: dict[str, str] | N
         return _Response(json.dumps(payload).encode())
 
     monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+
+
+class TestHealthSeason:
+    """Zero open drops has two meanings: seeder failed (page someone) or the
+    season simply has no scheduled dates (do not). The schedule file the
+    seeder itself reads is the arbiter."""
+
+    CLOSED_PAYLOAD = {
+        "tax_percent": 2.0,
+        "newsletter_enabled": False,
+        "generated_at": "x",
+        "drops": [
+            {
+                "drop_id": "2026-10-06-downtown-market",
+                "items": [],
+                "fulfillment_options": [
+                    {
+                        "type": "pickup",
+                        "cutoff": (NOW - timedelta(hours=24)).isoformat(),
+                        "pickup_at": (NOW + timedelta(days=2)).isoformat(),
+                        "status": "closed",
+                        "pickup_points": [],
+                    }
+                ],
+            }
+        ],
+    }
+
+    def _schedule_file(self, tmp_path, text: str):
+        path = tmp_path / "schedule.yaml"
+        path.write_text(text)
+        return str(path)
+
+    def test_off_season_passes_without_scheduled_dates(self, db, monkeypatch, tmp_path) -> None:
+        _stub_urlopen(monkeypatch, dict(self.CLOSED_PAYLOAD))
+        schedule = self._schedule_file(
+            tmp_path,
+            "events:\n- slug: old-market\n  start_date: '2026-01-01'\n  end_date: '2026-02-01'\n",
+        )
+        result = run(db, "health", "--base-url", "http://127.0.0.1:8010", "--schedule", schedule)
+        assert result.code == 0
+        assert "off-season" in result.both
+
+    def test_zero_open_drops_fails_when_dates_are_scheduled(
+        self, db, monkeypatch, tmp_path
+    ) -> None:
+        _stub_urlopen(monkeypatch, dict(self.CLOSED_PAYLOAD))
+        future = date.today() + timedelta(days=3)
+        schedule = self._schedule_file(
+            tmp_path,
+            "events:\n- slug: downtown-market\n"
+            f"  start_date: '{future.isoformat()}'\n  end_date: '{future.isoformat()}'\n",
+        )
+        result = run(db, "health", "--base-url", "http://127.0.0.1:8010", "--schedule", schedule)
+        assert result.code == 1
+        assert "seed the schedule forward" in result.both
+
+    def test_without_a_schedule_file_zero_open_drops_still_fails(self, db, monkeypatch) -> None:
+        _stub_urlopen(monkeypatch, dict(self.CLOSED_PAYLOAD))
+        result = run(db, "health", "--base-url", "http://127.0.0.1:8010")
+        assert result.code == 1
+        assert "seed the schedule forward" in result.both
+
+    def test_unreadable_schedule_fails_loudly(self, db, monkeypatch, tmp_path) -> None:
+        _stub_urlopen(monkeypatch, dict(self.CLOSED_PAYLOAD))
+        result = run(
+            db,
+            "health",
+            "--base-url",
+            "http://127.0.0.1:8010",
+            "--schedule",
+            str(tmp_path / "missing.yaml"),
+        )
+        assert result.code == 1
+        assert "unreadable" in result.both
+
+    def test_no_drops_at_all_still_reported_with_schedule(self, db, monkeypatch, tmp_path) -> None:
+        """A schedule with upcoming dates does not soften 'no drops at all'."""
+        _stub_urlopen(
+            monkeypatch,
+            {"tax_percent": 2.0, "newsletter_enabled": False, "generated_at": "x", "drops": []},
+        )
+        future = date.today() + timedelta(days=3)
+        schedule = self._schedule_file(
+            tmp_path,
+            "events:\n- slug: downtown-market\n"
+            f"  start_date: '{future.isoformat()}'\n  end_date: '{future.isoformat()}'\n",
+        )
+        result = run(db, "health", "--base-url", "http://127.0.0.1:8010", "--schedule", schedule)
+        assert result.code == 1
+        assert "no drops at all" in result.both

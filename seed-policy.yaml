@@ -1,0 +1,19 @@
+# Which registry markets accept preorders, and Tailgate ordering policy.
+#
+# The registry (data/markets/registry.yaml) owns DATES, times, and addresses.
+# This file owns ORDERING BEHAVIOR: a market takes preorders only when listed
+# here, and delivery is offered only for the units below. The seed schedule
+# is generated from the two and must never be edited by hand:
+#
+#   uv run expenses tailgate schedule --output tailgate/data/seed/schedule.yaml
+#
+# Adding a pop-up or market to preorders = add its registry slug here.
+timezone: America/New_York
+
+delivery:
+  units: [whole, each]
+
+markets:
+  - west-asheville
+  - black-mountain-main
+  - north-asheville-holiday
