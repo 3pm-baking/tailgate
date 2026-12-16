@@ -19,6 +19,20 @@
 #   tailgate/scripts/seed-drops.sh --dry-run
 set -euo pipefail
 
+# Stamp every line we emit with a local timestamp: the Pi cron appends this
+# output to tailgate/data/seed.log, and an undated failure log cannot answer
+# "how long has this been failing?" (issue #196). Stamping both streams here
+# with process substitution leaves the cron's `>> seed.log 2>&1` redirection
+# and every exit status untouched; the stamp processes are orphans that drain
+# the pipe even after this script exits. `date` (not printf %(...)T) so this
+# also works under macOS's bash 3.2.
+stamp() {
+  while IFS= read -r line; do
+    printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$line"
+  done
+}
+exec > >(stamp) 2> >(stamp >&2)
+
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO/tailgate"
 
