@@ -33,7 +33,7 @@ from pathlib import Path
 
 from .config import load_config
 from .models import Drop, OrderStatus
-from .schedule import upcoming_dates
+from .schedule import in_dark_window, upcoming_dates
 from .service import TailgateService
 from .storage.sqlite import DropInUseError, SQLiteStorage
 
@@ -555,17 +555,27 @@ def cmd_health(ctx: Context, args) -> int:
                 "customers see no ordering; seed the schedule forward"
             )
     elif open_drops and args.orderable_window_days > 0:
-        horizon = datetime.now(UTC) + timedelta(days=args.orderable_window_days)
-        soon = any(
-            o.get("pickup_at") and _parse(o["pickup_at"]) <= horizon
-            for d in open_drops
-            for o in d.get("fulfillment_options", [])
-        )
-        if not soon:
-            problems.append(
-                f"no open drop picks up within {args.orderable_window_days}d — "
-                "customers can only order far out; seed the schedule forward"
+        # An intentional schedule break (a dark window in the schedule) can
+        # legitimately leave no open drop inside the horizon; do not page on
+        # one. A malformed window fails like an unreadable schedule.
+        dark = False
+        if args.schedule:
+            try:
+                dark = in_dark_window(Path(args.schedule), date.today())
+            except Exception as exc:  # noqa: BLE001 - a broken window is itself a problem
+                problems.append(f"schedule file {args.schedule} unreadable ({exc})")
+        if not dark:
+            horizon = datetime.now(UTC) + timedelta(days=args.orderable_window_days)
+            soon = any(
+                o.get("pickup_at") and _parse(o["pickup_at"]) <= horizon
+                for d in open_drops
+                for o in d.get("fulfillment_options", [])
             )
+            if not soon:
+                problems.append(
+                    f"no open drop picks up within {args.orderable_window_days}d — "
+                    "customers can only order far out; seed the schedule forward"
+                )
 
     floor = args.min_lead_hours
     for drop in drops:

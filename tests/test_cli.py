@@ -655,3 +655,97 @@ class TestHealthSeason:
         result = run(db, "health", "--base-url", "http://127.0.0.1:8010", "--schedule", schedule)
         assert result.code == 1
         assert "no drops at all" in result.both
+
+
+class TestHealthDarkWindows:
+    """A dark window is an intentional schedule break: the orderable-window
+    check must not page through one (issue #197, Dec 2026 registry gap),
+    while every other check stays unconditional."""
+
+    FAR_OPEN_PAYLOAD = {
+        "tax_percent": 2.0,
+        "newsletter_enabled": False,
+        "generated_at": "x",
+        "drops": [
+            {
+                "drop_id": "2026-12-22-downtown-market",
+                "items": [],
+                "fulfillment_options": [
+                    {
+                        "type": "pickup",
+                        "cutoff": (NOW + timedelta(days=62)).isoformat(),
+                        "pickup_at": (NOW + timedelta(days=64)).isoformat(),
+                        "status": "open",
+                        "pickup_points": [],
+                    }
+                ],
+            }
+        ],
+    }
+
+    def _schedule_file(self, tmp_path, text: str):
+        path = tmp_path / "schedule.yaml"
+        path.write_text(text)
+        return str(path)
+
+    def _dark_window_text(self) -> str:
+        today = date.today()
+        return (
+            "events:\n"
+            "- slug: downtown-market\n"
+            "  start_date: '2026-01-01'\n"
+            "  end_date: '2027-01-01'\n"
+            "  dark_windows:\n"
+            f"  - ['{today.isoformat()}', '{(today + timedelta(days=14)).isoformat()}']\n"
+        )
+
+    def test_dark_window_suppresses_the_orderable_window_problem(
+        self, db, monkeypatch, tmp_path
+    ) -> None:
+        """Today sits inside a planned break: an open drop 60+ days out is
+        expected, not a page."""
+        _stub_urlopen(monkeypatch, dict(self.FAR_OPEN_PAYLOAD))
+        schedule = self._schedule_file(tmp_path, self._dark_window_text())
+        result = run(db, "health", "--base-url", "http://127.0.0.1:8010", "--schedule", schedule)
+        assert result.code == 0
+        assert "within 15d" not in result.both
+
+    def test_without_a_covering_window_the_problem_still_fires(
+        self, db, monkeypatch, tmp_path
+    ) -> None:
+        _stub_urlopen(monkeypatch, dict(self.FAR_OPEN_PAYLOAD))
+        schedule = self._schedule_file(
+            tmp_path,
+            "events:\n"
+            "- slug: downtown-market\n"
+            "  start_date: '2026-01-01'\n"
+            "  end_date: '2027-01-01'\n",
+        )
+        result = run(db, "health", "--base-url", "http://127.0.0.1:8010", "--schedule", schedule)
+        assert result.code == 1
+        assert "within 15d" in result.both
+
+    def test_zero_open_drops_still_fires_inside_a_dark_window(
+        self, db, monkeypatch, tmp_path
+    ) -> None:
+        """Dark windows only excuse the orderable-window check; a drop
+        outage during a planned break is still an outage."""
+        _stub_urlopen(monkeypatch, dict(TestHealthSeason.CLOSED_PAYLOAD))
+        schedule = self._schedule_file(tmp_path, self._dark_window_text())
+        result = run(db, "health", "--base-url", "http://127.0.0.1:8010", "--schedule", schedule)
+        assert result.code == 1
+        assert "seed the schedule forward" in result.both
+
+    def test_malformed_dark_window_fails_loudly(self, db, monkeypatch, tmp_path) -> None:
+        _stub_urlopen(monkeypatch, dict(self.FAR_OPEN_PAYLOAD))
+        schedule = self._schedule_file(
+            tmp_path,
+            "events:\n"
+            "- slug: downtown-market\n"
+            "  start_date: '2026-01-01'\n"
+            "  end_date: '2027-01-01'\n"
+            "  dark_windows: [[not-a-date, '2027-01-01']]\n",
+        )
+        result = run(db, "health", "--base-url", "http://127.0.0.1:8010", "--schedule", schedule)
+        assert result.code == 1
+        assert "unreadable" in result.both

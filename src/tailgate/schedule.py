@@ -14,6 +14,30 @@ from pathlib import Path
 import yaml
 
 
+def parse_dark_windows(schedule_file: Path) -> list[tuple[date, date]]:
+    """Every event's ``dark_windows`` (inclusive ISO date pairs), validated.
+
+    Parses all windows up front, so a malformed one (a bad date string) fails
+    loudly instead of silently reading as "not dark" behind an earlier match.
+    """
+    raw = yaml.safe_load(schedule_file.read_text(encoding="utf-8")) or {}
+    windows = []
+    for event in raw.get("events") or []:
+        for window in event.get("dark_windows") or []:
+            windows.append((date.fromisoformat(str(window[0])), date.fromisoformat(str(window[1]))))
+    return windows
+
+
+def in_dark_window(schedule_file: Path, now: date) -> bool:
+    """True when ``now`` falls inside an event's dark_windows break.
+
+    Dark windows are intentional schedule breaks (cutoff-to-pickup, both ends
+    inclusive): ``health`` skips its orderable-window page for them, but no
+    other check. Raises whatever the file read or parse raises.
+    """
+    return any(start <= now <= end for start, end in parse_dark_windows(schedule_file))
+
+
 def event_dates(event: dict, within: date) -> list[date]:
     """Event dates on or after `within`, honoring frequency/exclude/extra."""
     start = date.fromisoformat(str(event["start_date"]))
