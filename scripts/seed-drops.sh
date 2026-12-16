@@ -21,17 +21,21 @@ set -euo pipefail
 
 # Stamp every line we emit with a local timestamp: the Pi cron appends this
 # output to tailgate/data/seed.log, and an undated failure log cannot answer
-# "how long has this been failing?" (issue #196). Stamping both streams here
-# with process substitution leaves the cron's `>> seed.log 2>&1` redirection
-# and every exit status untouched; the stamp processes are orphans that drain
-# the pipe even after this script exits. `date` (not printf %(...)T) so this
-# also works under macOS's bash 3.2.
+# "how long has this been failing?" (issue #196). ONE stamp process for both
+# streams (`exec > >(stamp) 2>&1`): merging stderr into stdout's pipe
+# preserves stream order in the log. Two stamp processes interleaved, and
+# the seeder's block-buffered stdout flushed after its stderr FAILED line
+# (hence `python -u` below), so FAILED was rarely the last line. The stamp
+# process is an orphan that drains the pipe even after this script exits,
+# leaving the cron's `>> seed.log 2>&1` redirection and every exit status
+# untouched. `date` (not printf %(...)T) so this also works under macOS's
+# bash 3.2.
 stamp() {
-  while IFS= read -r line; do
+  while IFS= read -r line || [[ -n "$line" ]]; do
     printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$line"
   done
 }
-exec > >(stamp) 2> >(stamp >&2)
+exec > >(stamp) 2>&1
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO/tailgate"
@@ -115,7 +119,7 @@ if [[ -z "$PASSWORD" && "$DRY_RUN" -eq 0 ]]; then
   exit 1
 fi
 
-"$UV" run --quiet python scripts/seed_drops.py \
+"$UV" run --quiet python -u scripts/seed_drops.py \
   --schedule "$SCHEDULE" \
   --catalog "$CATALOG" \
   --base-url "$BASE_URL" \
@@ -123,7 +127,7 @@ fi
   --weeks "$WEEKS" \
   --cutoff-hours 48 \
   ${PASSWORD:+--password "$PASSWORD"} \
-  "$@"
+  "$@" 2>&1
 status=$?
 
 # A silent cron failure means the store can go dark (see the 2026-10-05
