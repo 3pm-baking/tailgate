@@ -172,3 +172,73 @@ def test_delivery_zone_fallback_travels_with_the_option() -> None:
     delivery = drop["fulfillment_options"][1]["delivery"]
     assert delivery["fee_tiers"] == [["close", 500]]
     assert delivery["default_fee_cents"] == 1000
+
+
+# ---------------------------------------------------------------------------
+# per-event narrowing: the off-season event (whole/each, delivery only)
+# ---------------------------------------------------------------------------
+
+
+def build_event_drop(event: dict, catalog: dict, schedule: dict | None = None) -> dict:
+    return seed_drops.build_drop(
+        "2026-12-26-winter-delivery",
+        event,
+        date(2026, 12, 26),
+        catalog,
+        schedule=schedule
+        or {"timezone": "America/New_York", "delivery": {"units": ["whole", "each"]}},
+        cutoff_hours=48,
+        timezone="America/New_York",
+    )
+
+
+OFFSEASON = {
+    "slug": "winter-delivery",
+    "label": "Winter Delivery",
+    "address": "1 Corridor Rd",
+    "window_start": "09:00",
+    "window_end": "17:00",
+    "delivery_only": True,
+    "units": ["whole", "each"],
+}
+
+OFFSEASON_CATALOG = {
+    "whole_multiplier": 9,
+    "item_cap": 6,
+    "items": [
+        entry("cheesecake", unit="slice", price_cents=700, whole=True),
+        entry("vanilla-sugar", unit="each", price_cents=600, whole=False),
+        # slice-only: the recipe never chose a unit, so no whole exists to sell
+        entry("guessed-slice", unit="slice", price_cents=600, whole=False),
+    ],
+}
+
+
+def test_offseason_event_offers_whole_and_each_but_never_slice() -> None:
+    drop = build_event_drop(OFFSEASON, OFFSEASON_CATALOG)
+    by_slug = {i["slug"]: i for i in drop["items"]}
+    assert [u["name"] for u in by_slug["cheesecake"]["units"]] == ["whole"]
+    assert by_slug["cheesecake"]["units"][0]["price_cents"] == 6300
+    assert [u["name"] for u in by_slug["vanilla-sugar"]["units"]] == ["each"]
+    # a slice-only item has nothing sellable under a whole-only filter: it
+    # drops out instead of advertising a unit the event never offered
+    assert "guessed-slice" not in by_slug
+    assert set(drop["capacity"]["item_caps"]) == set(by_slug)
+
+
+def test_delivery_only_event_has_no_pickup_option() -> None:
+    drop = build_event_drop(OFFSEASON, OFFSEASON_CATALOG)
+    assert [o["type"] for o in drop["fulfillment_options"]] == ["delivery"]
+    for item in drop["items"]:
+        for unit in item["units"]:
+            assert unit["fulfillment_types"] == ["delivery"]
+
+
+def test_delivery_only_without_a_delivery_block_fails_loudly() -> None:
+    with pytest.raises(ValueError, match="delivery_only"):
+        build_event_drop(OFFSEASON, OFFSEASON_CATALOG, schedule={"timezone": "America/New_York"})
+
+
+def test_event_items_allowlist_narrows_the_catalog() -> None:
+    drop = build_event_drop({**OFFSEASON, "items": ["cheesecake"]}, OFFSEASON_CATALOG)
+    assert [i["slug"] for i in drop["items"]] == ["cheesecake"]

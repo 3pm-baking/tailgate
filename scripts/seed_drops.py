@@ -39,6 +39,13 @@ Input formats (see docs/examples/ for a filled-in example):
                                          # sell this item whole as well
             price_cents: 600
 
+    Per-event narrowing (the off-season shape): an event may carry
+        units: [whole, each]             # only these units are offered
+        items: [cheesecake, strudel]     # optional slug allowlist
+        delivery_only: true              # no pickup option; delivery only
+    Units an item cannot offer under the filter drop the item from the
+    drop entirely — a drop never advertises something unsellable.
+
 Usage:
 
     python scripts/seed_drops.py \
@@ -95,8 +102,18 @@ def build_drop(
         event_day, datetime.strptime(event["window_start"], "%H:%M").time(), tzinfo=tz
     )
     cutoff = pickup_at - timedelta(hours=cutoff_hours)
+    delivery_only = bool(event.get("delivery_only"))
+    if delivery_only and not (schedule.get("delivery") or {}):
+        raise ValueError(
+            f"event {event.get('slug')!r} is delivery_only but the schedule "
+            "has no delivery block; a drop with no fulfillment option is unsellable"
+        )
+    offered_units = event.get("units")  # None = every unit the catalog defines
+    offered_items = event.get("items")  # None = the whole catalog
     items = []
     for entry in catalog["items"]:
+        if offered_items is not None and entry["slug"] not in offered_items:
+            continue
         units = [
             {
                 "name": entry["unit"],
@@ -125,24 +142,33 @@ def build_drop(
             for u in units:
                 if u["name"] in deliverable and "delivery" not in u["fulfillment_types"]:
                     u["fulfillment_types"] = ["pickup", "delivery"]
+        if offered_units is not None:
+            units = [u for u in units if u["name"] in offered_units]
+        if delivery_only:
+            for u in units:
+                u["fulfillment_types"] = ["delivery"]
+        if not units:
+            continue  # nothing this event may sell (e.g. slice-only, whole-only event)
         items.append({"slug": entry["slug"], "name": entry["name"], "units": units})
 
-    options = [
-        {
-            "type": "pickup",
-            "cutoff": cutoff.isoformat(),
-            "pickup_at": pickup_at.isoformat(),
-            "pickup_points": [
-                {
-                    "slug": event["slug"],
-                    "label": event["label"],
-                    "window_start": event["window_start"],
-                    "window_end": event["window_end"],
-                    **({"address": event["address"]} if event.get("address") else {}),
-                }
-            ],
-        }
-    ]
+    options = []
+    if not delivery_only:
+        options.append(
+            {
+                "type": "pickup",
+                "cutoff": cutoff.isoformat(),
+                "pickup_at": pickup_at.isoformat(),
+                "pickup_points": [
+                    {
+                        "slug": event["slug"],
+                        "label": event["label"],
+                        "window_start": event["window_start"],
+                        "window_end": event["window_end"],
+                        **({"address": event["address"]} if event.get("address") else {}),
+                    }
+                ],
+            }
+        )
     delivery_cfg = schedule.get("delivery") or {}
     if delivery_cfg:
         # delivery closes with the pickup window; the fee rule itself lives
@@ -169,7 +195,7 @@ def build_drop(
         "timezone": timezone,
         "items": items,
         "capacity": {
-            "item_caps": {e["slug"]: int(catalog.get("item_cap", 6)) for e in catalog["items"]},
+            "item_caps": {i["slug"]: int(catalog.get("item_cap", 6)) for i in items},
             "total_cap": int(catalog.get("total_cap", 100)),
         },
         "fulfillment_options": options,

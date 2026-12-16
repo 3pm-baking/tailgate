@@ -23,3 +23,8 @@ events:
       offset_weeks: 0              # stagger multiple events on the same weekday
     exclude_dates: [2026-11-25]    # skip dates (holidays, dark weeks)
     extra_dates: [2026-12-22]      # one-off additions
+    # Optional per-event narrowing (e.g. an off-season delivery event):
+    # units: [whole, each]         # only these units are offered
+    # items: [cheesecake, strudel] # optional slug allowlist; omitted = catalog
+    # delivery_only: true          # no pickup option — delivery only
+    #                              # (requires the delivery block above)
