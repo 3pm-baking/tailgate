@@ -82,6 +82,7 @@ if [[ -z "$UV" ]]; then
 fi
 if [[ -z "$UV" ]]; then
   echo "uv not found — set TAILGATE_UV to its path" >&2
+  echo "seed exit status=1" >&2
   exit 1
 fi
 
@@ -116,9 +117,16 @@ done
 if [[ -z "$PASSWORD" && "$DRY_RUN" -eq 0 ]]; then
   # A dry run posts nothing, so it must work on a laptop with no .env.
   echo "TAILGATE_ADMIN_PASSWORD not set and not in .env — skipping seed" >&2
+  echo "seed exit status=1" >&2
   exit 1
 fi
 
+# Capture the status despite `set -e` (a `||` list is exempt) so the
+# result marker emitted here — and the failure webhook below — always
+# run. The marker is the health check's primary failure signal:
+# seed_drops.py's canonical 403 is SystemExit("login failed: HTTP 403"),
+# which carries no FAILED/ERROR/Traceback token to match on.
+status=0
 "$UV" run --quiet python -u scripts/seed_drops.py \
   --schedule "$SCHEDULE" \
   --catalog "$CATALOG" \
@@ -127,8 +135,8 @@ fi
   --weeks "$WEEKS" \
   --cutoff-hours 48 \
   ${PASSWORD:+--password "$PASSWORD"} \
-  "$@" 2>&1
-status=$?
+  "$@" 2>&1 || status=$?
+echo "seed exit status=$status"
 
 # A silent cron failure means the store can go dark (see the 2026-10-05
 # incident): every drop eventually passes its cutoff and no new one appears.
