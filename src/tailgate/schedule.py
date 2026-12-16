@@ -24,7 +24,14 @@ def parse_dark_windows(schedule_file: Path) -> list[tuple[date, date]]:
     windows = []
     for event in raw.get("events") or []:
         for window in event.get("dark_windows") or []:
-            windows.append((date.fromisoformat(str(window[0])), date.fromisoformat(str(window[1]))))
+            start = date.fromisoformat(str(window[0]))
+            end = date.fromisoformat(str(window[1]))
+            if start > end:
+                raise ValueError(
+                    f"dark window reversed: start {start} is after end {end}"
+                    " (the window would silently never match)"
+                )
+            windows.append((start, end))
     return windows
 
 

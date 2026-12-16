@@ -93,6 +93,34 @@ class TestDarkWindows:
         with pytest.raises(ValueError):
             parse_dark_windows(schedule)
 
+    def test_reversed_window_raises(self, tmp_path) -> None:
+        """A syntactically valid but reversed window must fail loudly."""
+        schedule = write_schedule(
+            tmp_path,
+            "events:\n"
+            "- slug: downtown-market\n"
+            "  start_date: 2026-01-01\n"
+            "  end_date: 2027-01-01\n"
+            "  dark_windows: [[2026-12-20, 2026-12-09]]\n",
+        )
+        with pytest.raises(ValueError, match="reversed"):
+            parse_dark_windows(schedule)
+
+    def test_dark_windows_across_events_all_parse(self, tmp_path) -> None:
+        """Only the second event carries dark_windows; both events still parse."""
+        schedule = write_schedule(
+            tmp_path,
+            "events:\n"
+            "- slug: downtown-market\n"
+            "  start_date: 2026-01-01\n"
+            "  end_date: 2027-01-01\n"
+            "- slug: west-end-market\n"
+            "  start_date: 2026-01-01\n"
+            "  end_date: 2027-01-01\n"
+            "  dark_windows: [[2026-12-09, 2026-12-20]]\n",
+        )
+        assert parse_dark_windows(schedule) == [(date(2026, 12, 9), date(2026, 12, 20))]
+
     def test_missing_file_raises(self, tmp_path) -> None:
         with pytest.raises(OSError):
             parse_dark_windows(tmp_path / "missing.yaml")
