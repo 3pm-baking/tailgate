@@ -88,6 +88,7 @@ fi
 
 if [[ ! -f .env ]]; then
   echo "tailgate/.env missing — cannot read the admin password; skipping" >&2
+  echo "seed exit status=1" >&2
   exit 0
 fi
 
