@@ -91,14 +91,14 @@ other.
 
 > **Sales tax:** off by default — tailgate does not add tax itself. To
 > collect it, set `rails.square.tax_percent` (e.g. `2.0`) in `tailgate.yaml`;
-> tailgate sends an explicit additive order tax so the rate is
-> version-controlled and doesn't depend on Square Dashboard toggles. See
+> tailgate sends an explicit additive order tax so the rate lives in the
+> local (never-committed) `tailgate.yaml` and doesn't depend on Square Dashboard toggles. See
 > [docs/deployment.md § Sales tax](docs/deployment.md#3-sales-tax).
 
 ### 2. Configure
 
 ```bash
-cp tailgate.yaml.example tailgate.yaml   # policy config (committed)
+cp tailgate.yaml.example tailgate.yaml   # policy config (never committed; git-ignored)
 cp .env.example .env                     # secrets (never committed)
 ```
 

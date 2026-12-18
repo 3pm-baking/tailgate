@@ -23,7 +23,7 @@ exists because of the times we didn't follow that rule.
 ## 2. Configure
 
 ```bash
-cp tailgate.yaml.example tailgate.yaml   # policy config (committed)
+cp tailgate.yaml.example tailgate.yaml   # policy config (never committed; git-ignored)
 cp .env.example .env                     # secrets (never committed)
 ```
 
@@ -41,7 +41,7 @@ account, 2026-09-28):
 
 | Mechanism | Payload | Behavior |
 |---|---|---|
-| **Catalog tax auto-application** (what this instance uses) | `order.taxes: [{percentage, type: ADDITIVE, scope: ORDER}]` | Always applies. The rate is version-controlled in `tailgate.yaml`. |
+| **Catalog tax auto-application** (what this instance uses) | `order.taxes: [{percentage, type: ADDITIVE, scope: ORDER}]` | Always applies. The rate lives in the local (never-committed) `tailgate.yaml`. |
 | `pricing_options.auto_apply_taxes` | `{"auto_apply_taxes": true}` | **Silently collects nothing** when the Dashboard's *Online pickup sales* override is set to *Not collecting* — verified: order created with `total_tax_money: 0`. Don't rely on it. |
 
 **To collect tax:** set the rate in `tailgate.yaml`:
@@ -174,5 +174,6 @@ If any step fails, the table below usually names the cause in one line.
   Capacity is reserved by *paid* orders only.
 - **Replays are no-ops**: webhook processing is idempotent, so re-sending
   a `payment.updated` body is safe.
-- **Secrets**: environment variables only; `tailgate.yaml` holds policy
-  and is safe to commit.
+- **Secrets**: environment variables only. `tailgate.yaml` holds instance
+  policy/identity and is never committed (git-ignored); start from
+  `tailgate.yaml.example`.
