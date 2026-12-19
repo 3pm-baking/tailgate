@@ -8,3 +8,6 @@ __pycache__/
 .pytest_cache/
 *.db
 *.sqlite
+
+# MkDocs build output
+site/
