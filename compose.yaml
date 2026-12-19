@@ -1,4 +1,4 @@
-# tailgate service — runs alongside the existing Pi stack (Listmonk, etc.)
+# tailgate service — self-hosted, runs standalone
 #
 # The Cloudflare Tunnel route (preorder.<domain>) points at port 8000.
 # Secrets come from .env (never committed); policy config from tailgate.yaml.
@@ -22,9 +22,8 @@ services:
     # - the Cloudflare tunnel connects from 127.0.0.1 -> admin 403s (good;
     #   the console is tailnet-only), customer API unaffected
     # - tailnet devices reach everything directly on <tailscale-ip>:8010
-    #   (this is what the invoicing calendar deep-links into)
-    # - the order API is also open on the home LAN; it is already public
-    #   behind the tunnel, and admin stays 403 off-tailnet
+    # - the order API is also reachable on the local network; it is already
+    #   public behind your tunnel/proxy, and admin stays 403 off-tailnet
     network_mode: host
     command:
       - python

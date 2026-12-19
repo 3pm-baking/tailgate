@@ -16,12 +16,12 @@
 # TAILGATE_SEED_SCHEDULE, TAILGATE_SEED_CATALOG, TAILGATE_SEED_WEEKS.
 #
 # Run manually (--dry-run first, always):
-#   tailgate/scripts/seed-drops.sh --dry-run
+#   scripts/seed-drops.sh --dry-run
 set -euo pipefail
 
-# Stamp every line we emit with a local timestamp: the Pi cron appends this
-# output to tailgate/data/seed.log, and an undated failure log cannot answer
-# "how long has this been failing?" (issue #196). ONE stamp process for both
+# Stamp every line we emit with a local timestamp: a cron job appends this
+# output to data/seed.log, and an undated failure log cannot answer
+# "how long has this been failing?" ONE stamp process for both
 # streams (`exec > >(stamp) 2>&1`): merging stderr into stdout's pipe
 # preserves stream order in the log. Two stamp processes interleaved, and
 # the seeder's block-buffered stdout flushed after its stderr FAILED line
@@ -37,13 +37,12 @@ stamp() {
 }
 exec > >(stamp) 2>&1
 
-REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-cd "$REPO/tailgate"
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$REPO"
 
 # Default the base URL to this machine's tailnet IP: the admin gate is
-# Tailscale-only (api/admin.py), and under host networking 127.0.0.1 belongs
-# to the Cloudflare tunnel, where admin 403s by design. 2026-11-23: the cron
-# posted to 127.0.0.1 for six weeks and every seed died at the gate.
+# Tailscale-only (api/admin.py), and under host networking 127.0.0.1 may
+# belong to a tunnel or reverse proxy, where admin 403s by design.
 BASE_URL="${TAILGATE_SEED_BASE_URL:-}"
 if [[ -z "$BASE_URL" ]]; then
   TS_IP=$(tailscale ip -4 2>/dev/null | head -n1 || true)
@@ -55,8 +54,8 @@ if [[ -z "$BASE_URL" ]]; then
   fi
 fi
 
-# Prefer the production seed config when it exists (Pi-side, untracked),
-# falling back to the committed example for fresh checkouts.
+# Prefer the production seed config when it exists (operator-local,
+# untracked), falling back to the committed example for fresh checkouts.
 SCHEDULE="${TAILGATE_SEED_SCHEDULE:-}"
 if [[ -z "$SCHEDULE" ]]; then
   if [[ -f data/seed/schedule.yaml ]]; then
@@ -87,7 +86,7 @@ if [[ -z "$UV" ]]; then
 fi
 
 if [[ ! -f .env ]]; then
-  echo "tailgate/.env missing — cannot read the admin password; skipping" >&2
+  echo ".env missing — cannot read the admin password; skipping" >&2
   echo "seed exit status=1" >&2
   exit 0
 fi
@@ -146,7 +145,7 @@ if [[ "$status" -ne 0 && "$DRY_RUN" -eq 0 ]]; then
   WEBHOOK=$(read_env DISCORD_WEBHOOK_URL)
   if [[ -n "$WEBHOOK" ]]; then
     curl -fsS -X POST -H "Content-Type: application/json" \
-      -d '{"content":"tailgate seed FAILED (exit '"$status"') - drops may go dark. Check tailgate/data/seed.log on the Pi."}' \
+      -d '{"content":"tailgate seed FAILED (exit '"$status"') - drops may go dark. Check data/seed.log."}' \
       "$WEBHOOK" >/dev/null || true
   fi
 fi

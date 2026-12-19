@@ -87,7 +87,7 @@ def register_admin_routes(
                         {
                             "admin_hint": os.environ.get(
                                 "TAILGATE_ADMIN_HINT",
-                                "http://100.x.x.x:8010/admin",
+                                "http://<your-tailnet-ip>:8010/admin",
                             ),
                         },
                         status_code=403,
