@@ -1,5 +1,9 @@
 # tailgate
 
+[![CI](https://github.com/3pm-baking/tailgate/actions/workflows/ci.yml/badge.svg)](https://github.com/3pm-baking/tailgate/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Python 3.13+](https://img.shields.io/badge/python-3.13%2B-blue.svg)](pyproject.toml)
+
 Self-hosted pre-order engine for market vendors.
 
 Customers pre-order from a rotating menu for market-booth pickup, pay through
